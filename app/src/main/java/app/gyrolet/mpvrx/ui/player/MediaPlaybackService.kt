@@ -1306,8 +1306,8 @@ class MediaPlaybackService :
     if (identifier != current.stableId) return
     val incomingUri = intent.getStringExtra("media_uri")?.takeIf { it.isNotBlank() }
     val itemChanged =
-      (mediaIdentifier.isNotBlank() && mediaIdentifier != identifier) ||
-        (incomingUri != null && mediaUri.isNotBlank() && mediaUri != incomingUri)
+      (!mediaIdentifier.isNullOrBlank() && mediaIdentifier != identifier) ||
+        (incomingUri != null && !mediaUri.isNullOrBlank() && mediaUri != incomingUri)
     mediaIdentifier = identifier
     incomingUri?.let { mediaUri = it }
     if (itemChanged) {
@@ -1444,8 +1444,8 @@ class MediaPlaybackService :
       // If the active item itself changed before applySessionItem ran, clear any stale artwork from
       // the previous video so the notification/MediaSession never displays the previous video's frame.
       val itemChanged =
-        (resolvedIdentifier != null && mediaIdentifier.isNotBlank() && mediaIdentifier != resolvedIdentifier) ||
-          (uri != null && mediaUri.isNotBlank() && mediaUri != uri)
+        (resolvedIdentifier != null && !mediaIdentifier.isNullOrBlank() && mediaIdentifier != resolvedIdentifier) ||
+          (uri != null && !mediaUri.isNullOrBlank() && mediaUri != uri)
       if (itemChanged) {
         artworkJob?.cancel()
       }
@@ -1741,7 +1741,7 @@ class MediaPlaybackService :
             widthPx = 480,
           ) ?: return@launch
         if (mediaIdentifier != expectedIdentifier ||
-          (expectedUri.isNotBlank() && mediaUri.isNotBlank() && mediaUri != expectedUri) ||
+          (expectedUri.isNotBlank() && !mediaUri.isNullOrBlank() && mediaUri != expectedUri) ||
           revision != thumbnailRepository.cacheRevision.value
         ) {
           return@launch

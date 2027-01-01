@@ -1066,8 +1066,6 @@ private fun RecentItemsContent(
               is RecentlyPlayedItem.VideoItem -> {
                 VideoCard(
                   video = item.video,
-                  isWatched = swipePlaybackInfo[item.video.path]?.isWatched == true,
-                  isOldAndUnplayed = swipePlaybackInfo[item.video.path]?.isOldAndUnplayed == true,
                   progressPercentage = swipePlaybackInfo[item.video.path]?.progressPercentage,
                   isSelected = selectionManager.isSelected(item),
                   selectionNeighbors = neighbors,
