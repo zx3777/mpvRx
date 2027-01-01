@@ -34,6 +34,7 @@ import app.gyrolet.mpvrx.utils.storage.FolderViewScanner
 import app.gyrolet.mpvrx.utils.storage.MediaIndexing
 import app.gyrolet.mpvrx.utils.storage.VideoScanUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -164,7 +165,7 @@ class VideoListViewModel(
   private val _videosWithPlaybackInfo = MutableStateFlow<List<VideoWithPlaybackInfo>>(emptyList())
   val videosWithPlaybackInfo: StateFlow<List<VideoWithPlaybackInfo>> = _videosWithPlaybackInfo.asStateFlow()
 
-  private val _isLoading = MutableStateFlow(true)
+  private val _isLoading = MutableStateFlow(false)
   val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
   // Track if items were deleted/moved leaving folder empty
@@ -184,6 +185,7 @@ class VideoListViewModel(
   private var scopedMetadataJob: Job? = null
 
   @Volatile private var loadVideosJob: Job? = null
+  private var loadingIndicatorJob: Job? = null
   private var folderIndexingJob: Job? = null
   private val liveFolderWatcher = VisibleDirectoryWatcher { MediaLibraryEvents.notifyChanged() }
 
@@ -269,6 +271,14 @@ class VideoListViewModel(
     // A newer request supersedes an unfinished one: bursts of media events used to stack full
     // MediaStore and filesystem passes for the same folder.
     loadVideosJob?.cancel()
+    loadingIndicatorJob?.cancel()
+    if (_videos.value.isEmpty()) {
+      loadingIndicatorJob =
+        viewModelScope.launch {
+          delay(350L)
+          if (_videos.value.isEmpty()) _isLoading.value = true
+        }
+    }
     loadVideosJob =
       viewModelScope.launch(Dispatchers.IO) {
         try {
@@ -370,6 +380,7 @@ class VideoListViewModel(
           _videos.value = emptyList()
           _videosWithPlaybackInfo.value = emptyList()
         } finally {
+          loadingIndicatorJob?.cancel()
           // A superseded load leaves the flag to the load that replaced it.
           if (isActive) _isLoading.value = false
         }

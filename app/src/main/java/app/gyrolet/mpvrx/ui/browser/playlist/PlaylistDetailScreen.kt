@@ -58,6 +58,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import app.gyrolet.mpvrx.ui.browser.cards.mediaCardClickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
@@ -77,6 +80,7 @@ import app.gyrolet.mpvrx.database.entities.PlaylistItemEntity
 import app.gyrolet.mpvrx.database.repository.PlaylistRepository
 import app.gyrolet.mpvrx.domain.media.model.Video
 import app.gyrolet.mpvrx.domain.network.ConnectionStatus
+import app.gyrolet.mpvrx.domain.playlist.PlaylistFolderRef
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.BrowserPreferences
 import app.gyrolet.mpvrx.preferences.GesturePreferences
@@ -333,8 +337,13 @@ data class PlaylistDetailScreen(
     ) {
       val isAudio = item.video.isAudio || (playlist?.isAudio == true)
       if (MediaUtils.shouldPlayInMiniPlayerOnly(isAudio)) {
+        val playableFiltered = filteredVideoItems.filterNot { it.isFolder }
+        val playableIndex =
+          playableFiltered
+            .indexOfFirst { it.playlistItem.id == item.playlistItem.id }
+            .coerceAtLeast(0)
         val queueItems =
-          filteredVideoItems.map { playlistEntry ->
+          playableFiltered.map { playlistEntry ->
             val fallback = Uri.parse(playlistEntry.video.path)
             val uri =
               playlistEntry.video.uri.takeIf { it != Uri.EMPTY && it.toString().isNotBlank() }
@@ -353,7 +362,7 @@ data class PlaylistDetailScreen(
               videoHeight = playlistEntry.video.height,
             )
           }
-        MediaUtils.playInMiniPlayer(context, queueItems, startIndex)
+        MediaUtils.playInMiniPlayer(context, queueItems, playableIndex)
         return
       }
 
@@ -414,7 +423,8 @@ data class PlaylistDetailScreen(
         viewModel.updatePlayHistory(item.video.path)
       }
 
-      val startIndex = videoItems.indexOfFirst { it.playlistItem.id == item.playlistItem.id }
+      val playableItems = videoItems.filterNot { it.isFolder }
+      val startIndex = playableItems.indexOfFirst { it.playlistItem.id == item.playlistItem.id }
       if (startIndex >= 0) {
         launchPlaylistPlayback(item, startIndex)
       } else {
@@ -534,6 +544,7 @@ data class PlaylistDetailScreen(
               onInfoClick =
                 if (
                   selectedItems.isNotEmpty() &&
+                  selectedItems.none { it.isFolder } &&
                   playlist?.isXtreamPlaylist != true &&
                   playlist?.isZipPlaylist != true
                 ) {
@@ -542,8 +553,8 @@ data class PlaylistDetailScreen(
                   null
                 },
               onShareClick =
-                if (!isReadOnlySource && selectedItems.isNotEmpty()) {
-                  { MediaUtils.shareVideos(context, selectedItems.map { it.video }) }
+                if (!isReadOnlySource && selectedItems.any { !it.isFolder }) {
+                  { MediaUtils.shareVideos(context, selectedItems.filterNot { it.isFolder }.map { it.video }) }
                 } else {
                   null
                 },
@@ -600,15 +611,16 @@ data class PlaylistDetailScreen(
                         androidx.compose.ui.res
                           .stringResource(app.gyrolet.mpvrx.R.string.ui_play),
                       onClick = {
+                        val playableItems = videoItems.filterNot { it.isFolder }
                         val mostRecentlyPlayedItem =
-                          videoItems
+                          playableItems
                             .filter { it.playlistItem.lastPlayedAt > 0 }
                             .maxByOrNull { it.playlistItem.lastPlayedAt }
 
-                        val itemToPlay = mostRecentlyPlayedItem ?: videoItems.firstOrNull()
+                        val itemToPlay = mostRecentlyPlayedItem ?: playableItems.firstOrNull()
                         val startIndex =
                           itemToPlay?.let { candidate ->
-                            videoItems.indexOfFirst { it.playlistItem.id == candidate.playlistItem.id }
+                            playableItems.indexOfFirst { it.playlistItem.id == candidate.playlistItem.id }
                           } ?: -1
 
                         if (itemToPlay != null && startIndex >= 0) {
@@ -751,6 +763,24 @@ data class PlaylistDetailScreen(
                       selectionManager.isInSelectionMode -> selectionManager.toggleFromUser(item)
                       !item.isAvailable ->
                         reportUnavailable(item, item.unavailableReasonRes ?: R.string.playlist_unavailable_file)
+                      item.isFolder -> {
+                        when (val folderRef = item.folderRef) {
+                          is PlaylistFolderRef.Local ->
+                            backStack.navigateTo(
+                              app.gyrolet.mpvrx.ui.browser.filesystem.FileSystemDirectoryScreen(path = folderRef.path),
+                            )
+                          is PlaylistFolderRef.Network ->
+                            backStack.navigateTo(
+                              app.gyrolet.mpvrx.ui.browser.networkstreaming.NetworkBrowserScreen(
+                                connectionId = folderRef.connectionId,
+                                connectionName = item.connectionName ?: folderRef.connectionName.orEmpty(),
+                                currentPath = folderRef.path,
+                                currentFolderName = item.playlistItem.fileName,
+                              ),
+                            )
+                          null -> Unit
+                        }
+                      }
                       item.isSourceDisconnected(connectionStatuses) ->
                         showToast(context.getString(R.string.playlist_source_not_connected))
                       else -> coroutineScope.launch { playWithNetworkCheck(item) }
@@ -858,7 +888,7 @@ data class PlaylistDetailScreen(
             val queued =
               app.gyrolet.mpvrx.ui.browser.components.addVideosToPlaybackQueue(
                 context,
-                selectedItems.filter { it.isAvailable }.map { it.video },
+                selectedItems.filter { it.isAvailable && !it.isFolder }.map { it.video },
                 app.gyrolet.mpvrx.ui.browser.components.QueueInsertion.PlayNext,
               )
             if (queued) selectionManager.clear()
@@ -867,7 +897,7 @@ data class PlaylistDetailScreen(
             val queued =
               app.gyrolet.mpvrx.ui.browser.components.addVideosToPlaybackQueue(
                 context,
-                selectedItems.filter { it.isAvailable }.map { it.video },
+                selectedItems.filter { it.isAvailable && !it.isFolder }.map { it.video },
                 app.gyrolet.mpvrx.ui.browser.components.QueueInsertion.AddToEnd,
               )
             if (queued) selectionManager.clear()
@@ -1033,7 +1063,21 @@ private fun PlaylistVideoListContent(
     val thumbnailClick = {
       if (tapThumbnailToSelect) selectionManager.toggleFromUser(item) else onVideoItemClick(item)
     }
-    if (isM3uPlaylist || item.isNetwork) {
+    if (item.isFolder) {
+      PlaylistFolderCard(
+        title = item.video.displayName,
+        sourceLabel = sourceLabel,
+        sourceColor = sourceChipColor(item.protocol, item.isNetwork),
+        subtitle = location,
+        isSelected = selectionManager.isSelected(item),
+        selectionNeighbors = neighbors,
+        isGridMode = grid,
+        isFavorite = item.playlistItem.isFavorite,
+        onClick = { onVideoItemClick(item) },
+        onLongClick = { onVideoItemLongClick(item) },
+        modifier = itemModifier,
+      )
+    } else if (isM3uPlaylist || item.isNetwork) {
       M3UVideoCard(
         title = item.video.displayName,
         url = item.video.path,
@@ -1529,3 +1573,201 @@ private fun PlaylistVideoItem.isSourceDisconnected(statuses: Map<Long, Connectio
 /** Don't flash a "connecting" hint for probes that finish faster than this. */
 private const val NETWORK_HINT_DELAY_MS = 400L
 private const val M3U_FILTER_FAVORITES = "__m3u_favorites__"
+
+@Composable
+private fun PlaylistFolderCard(
+  title: String,
+  sourceLabel: String?,
+  sourceColor: androidx.compose.ui.graphics.Color,
+  subtitle: String?,
+  isSelected: Boolean,
+  selectionNeighbors: MediaSelectionNeighbors,
+  isGridMode: Boolean,
+  isFavorite: Boolean,
+  onClick: () -> Unit,
+  onLongClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val cardShape =
+    app.gyrolet.mpvrx.ui.browser.cards
+      .rememberMediaSelectionShape(isSelected, isGridMode, selectionNeighbors)
+  val selectionColor =
+    app.gyrolet.mpvrx.ui.browser.cards
+      .animatedSelectionColor(isSelected)
+  val folderBadge = stringResource(R.string.playlist_folder_badge)
+
+  androidx.compose.material3.Card(
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .clip(cardShape)
+        .mediaCardClickable(
+          onClick = onClick,
+          onLongClick = onLongClick,
+        ),
+    shape = cardShape,
+    colors =
+      androidx.compose.material3.CardDefaults
+        .cardColors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+  ) {
+    Box(modifier = Modifier.fillMaxWidth()) {
+      Box(
+        modifier =
+          Modifier
+            .matchParentSize()
+            .clip(cardShape)
+            .background(selectionColor),
+      )
+
+      if (isGridMode) {
+        Column(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 4.dp, vertical = 6.dp),
+        ) {
+          Box(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.RoundedFilled.Folder,
+              contentDescription = folderBadge,
+              modifier = Modifier.size(64.dp),
+              tint = MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f),
+            )
+          }
+          androidx.compose.foundation.layout.Spacer(modifier = Modifier.size(4.dp))
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = title,
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 2,
+              overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            if (isFavorite) {
+              Icon(
+                imageVector = Icons.RoundedFilled.Bookmarks,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+              )
+            }
+          }
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(top = 4.dp),
+          ) {
+            if (!sourceLabel.isNullOrBlank()) {
+              Text(
+                text = sourceLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = sourceColor,
+                modifier =
+                  Modifier
+                    .background(sourceColor.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+              )
+            }
+            Text(
+              text = folderBadge,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      } else {
+        Row(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 8.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier = Modifier.size(72.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.RoundedFilled.Folder,
+              contentDescription = folderBadge,
+              modifier = Modifier.size(56.dp),
+              tint = MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f),
+            )
+          }
+          androidx.compose.foundation.layout.Spacer(modifier = Modifier.width(12.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              if (isFavorite) {
+                Icon(
+                  imageVector = Icons.RoundedFilled.Bookmarks,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier.padding(top = 4.dp),
+            ) {
+              if (!sourceLabel.isNullOrBlank()) {
+                Text(
+                  text = sourceLabel,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = sourceColor,
+                  modifier =
+                    Modifier
+                      .background(sourceColor.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                      .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+              }
+              Text(
+                text = folderBadge,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            if (!subtitle.isNullOrBlank()) {
+              Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+              )
+            }
+          }
+        }
+      }
+
+      app.gyrolet.mpvrx.ui.browser.cards.SelectionIndicator(
+        isSelected = isSelected,
+        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+      )
+    }
+  }
+}

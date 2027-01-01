@@ -222,6 +222,8 @@ object FolderListScreen : Screen {
     val gesturePreferences = koinInject<GesturePreferences>()
     val foldersPreferences = koinInject<FoldersPreferences>()
     val appearancePreferences = koinInject<AppearancePreferences>()
+    val playlistRepository = koinInject<app.gyrolet.mpvrx.database.repository.PlaylistRepository>()
+    val addToPlaylistDialogOpen = rememberSaveable { mutableStateOf(false) }
     val showQuickPlayFab by appearancePreferences.showQuickPlayFab.collectAsState()
     val quickPlayFabDirect by appearancePreferences.quickPlayFabDirect.collectAsState()
 
@@ -1279,7 +1281,7 @@ object FolderListScreen : Screen {
               if (isSearchSelectionMode) confirmSearchDelete = true
               else pendingDeleteFolders = selectionManager.getSelectedItems()
             },
-            onAddToPlaylistClick = { },
+            onAddToPlaylistClick = { addToPlaylistDialogOpen.value = true },
             onPinClick =
               if (isSearchSelectionMode) {
                 null
@@ -1305,7 +1307,53 @@ object FolderListScreen : Screen {
               else selectionManager.isSingleSelection && !BuildConfig.SCOPED_STORAGE_ONLY,
             showDelete = isSearchSelectionMode || !BuildConfig.SCOPED_STORAGE_ONLY,
             showDownscale = false,
-            showAddToPlaylist = false,
+            showAddToPlaylist = !isSearchSelectionMode && selectionManager.selectedCount > 0,
+            extraActions =
+              if (!isSearchSelectionMode && selectionManager.isSingleSelection) {
+                listOf(
+                  app.gyrolet.mpvrx.ui.browser.components.BrowserBottomBarAction(
+                    icon = Icons.RoundedFilled.PlaylistPlay,
+                    label = stringResource(R.string.playlist_convert_folder),
+                    onClick = {
+                      val folder = selectionManager.getSelectedItems().firstOrNull() ?: return@BrowserBottomBarAction
+                      selectionManager.clear()
+                      coroutineScope.launch {
+                        app.gyrolet.mpvrx.ui.browser.playlist.PlaylistFolderOps
+                          .createPlaylistFromLocalFolder(
+                            context = context,
+                            playlistRepository = playlistRepository,
+                            folderPath = folder.path,
+                            folderName = folder.name,
+                            isAudio = audioOnly,
+                          ).onSuccess { created ->
+                            app.gyrolet.mpvrx.ui.components.AppToast
+                              .makeText(
+                                context,
+                                context.getString(
+                                  R.string.playlist_created_from_folder,
+                                  created.playlistName,
+                                  created.itemCount,
+                                ),
+                                app.gyrolet.mpvrx.ui.components.AppToast.LENGTH_SHORT,
+                              ).show()
+                            backstack.navigateTo(
+                              app.gyrolet.mpvrx.ui.browser.playlist.PlaylistDetailScreen(created.playlistId),
+                            )
+                          }.onFailure {
+                            app.gyrolet.mpvrx.ui.components.AppToast
+                              .makeText(
+                                context,
+                                context.getString(R.string.playlist_folder_empty),
+                                app.gyrolet.mpvrx.ui.components.AppToast.LENGTH_SHORT,
+                              ).show()
+                          }
+                      }
+                    },
+                  ),
+                )
+              } else {
+                emptyList()
+              },
             modifier = Modifier.padding(bottom = 0.dp),
           )
         }
@@ -1632,6 +1680,28 @@ object FolderListScreen : Screen {
         itemCount = pendingDeleteFolders.size,
         itemNames = pendingDeleteFolders.map { it.name },
         itemPaths = pendingDeleteFolders.map { it.path },
+      )
+    }
+
+    if (addToPlaylistDialogOpen.value) {
+      val selectedFolders = selectionManager.getSelectedItems()
+      app.gyrolet.mpvrx.ui.browser.dialogs.AddToPlaylistDialog(
+        isOpen = true,
+        candidates =
+          selectedFolders.map { folder ->
+            app.gyrolet.mpvrx.ui.browser.dialogs.PlaylistAddCandidate(
+              path =
+                app.gyrolet.mpvrx.domain.playlist.PlaylistFolderUri
+                  .createLocal(folder.path),
+              name = folder.name,
+              isAudio = audioOnly,
+            )
+          },
+        onDismiss = { addToPlaylistDialogOpen.value = false },
+        onSuccess = {
+          addToPlaylistDialogOpen.value = false
+          selectionManager.clear()
+        },
       )
     }
   }

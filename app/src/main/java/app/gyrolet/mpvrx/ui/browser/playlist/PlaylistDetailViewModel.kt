@@ -27,6 +27,8 @@ import app.gyrolet.mpvrx.domain.network.DlnaPath
 import app.gyrolet.mpvrx.domain.network.NetworkConnection
 import app.gyrolet.mpvrx.domain.network.NetworkPlaybackUri
 import app.gyrolet.mpvrx.domain.network.NetworkProtocol
+import app.gyrolet.mpvrx.domain.playlist.PlaylistFolderRef
+import app.gyrolet.mpvrx.domain.playlist.PlaylistFolderUri
 import app.gyrolet.mpvrx.preferences.BrowserPreferences
 import app.gyrolet.mpvrx.repository.MediaFileRepository
 import app.gyrolet.mpvrx.repository.NetworkProbeResult
@@ -68,6 +70,8 @@ data class PlaylistVideoItem(
   val isAvailable: Boolean = true,
   /** String resource appended to the item name when the entry cannot be played. Null while [isAvailable]. */
   @androidx.annotation.StringRes val unavailableReasonRes: Int? = null,
+  val isFolder: Boolean = false,
+  val folderRef: PlaylistFolderRef? = null,
 )
 
 class PlaylistDetailViewModel(
@@ -159,6 +163,7 @@ class PlaylistDetailViewModel(
     if (items.isEmpty()) return emptyList()
     if (playlist?.isM3uPlaylist == true) return buildM3UVideoItems(playlist, items)
 
+    val folderRefs = items.map { PlaylistFolderUri.parse(it.filePath) }
     val networkRefs = items.map { NetworkPlaybackUri.parse(it.filePath) }
     val archiveSources = items.map { ZipArchiveMedia.sourceOf(it.filePath) }
     val availableArchives =
@@ -186,7 +191,7 @@ class PlaylistDetailViewModel(
     // otherwise inject junk buckets into the MediaStore lookup.
     val bucketIds =
       items.indices
-        .filter { networkRefs[it] == null && archiveSources[it] == null }
+        .filter { folderRefs[it] == null && networkRefs[it] == null && archiveSources[it] == null }
         .mapNotNull { fileObjects[it].parent }
         .filter { it.isNotBlank() }
         .toSet()
@@ -202,6 +207,9 @@ class PlaylistDetailViewModel(
 
     // Match videos by path, maintaining playlist order
     return items.mapIndexedNotNull { index, item ->
+      folderRefs[index]?.let { folderRef ->
+        return@mapIndexedNotNull buildFolderItem(item, folderRef, connectionsById)
+      }
       archiveSources[index]?.let { source ->
         return@mapIndexedNotNull buildArchiveVideoItem(item, source, availableArchives[source] == true)
       }
@@ -403,6 +411,93 @@ class PlaylistDetailViewModel(
   suspend fun toggleFavorite(itemId: Int) {
     playlistRepository.toggleFavorite(itemId)
   }
+
+  private fun buildFolderItem(
+    item: PlaylistItemEntity,
+    ref: PlaylistFolderRef,
+    connectionsById: Map<Long, NetworkConnection>,
+  ): PlaylistVideoItem =
+    when (ref) {
+      is PlaylistFolderRef.Local -> {
+        val dir = File(ref.path)
+        val available = app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY || dir.isDirectory
+        val displayName = item.fileName.ifBlank { dir.name.ifBlank { ref.path } }
+        PlaylistVideoItem(
+          playlistItem = item,
+          video =
+            Video(
+              id = item.id.toLong(),
+              title = displayName,
+              displayName = displayName,
+              path = item.filePath,
+              uri = Uri.parse(item.filePath),
+              duration = 0L,
+              durationFormatted = "",
+              size = 0L,
+              sizeFormatted = "",
+              dateModified = if (dir.isDirectory) dir.lastModified() / 1000L else item.addedAt / 1000L,
+              dateAdded = item.addedAt / 1000L,
+              mimeType = "inode/directory",
+              bucketId = ref.path,
+              bucketDisplayName = dir.parentFile?.name.orEmpty(),
+              width = 0,
+              height = 0,
+              fps = 0f,
+              resolution = "",
+              isAudio = false,
+            ),
+          isNetwork = false,
+          sourcePath = ref.path,
+          isAvailable = available,
+          unavailableReasonRes = if (available) null else R.string.playlist_unavailable_file,
+          isFolder = true,
+          folderRef = ref,
+        )
+      }
+      is PlaylistFolderRef.Network -> {
+        val connection = connectionsById[ref.connectionId]
+        val available = connection != null && !connection.isDeleted
+        val resolvedConnectionName = connection?.name ?: ref.connectionName
+        val displayName =
+          item.fileName.ifBlank {
+            ref.path.trimEnd('/').substringAfterLast('/').ifBlank { resolvedConnectionName.orEmpty() }
+          }
+        PlaylistVideoItem(
+          playlistItem = item,
+          video =
+            Video(
+              id = item.id.toLong(),
+              title = displayName,
+              displayName = displayName,
+              path = item.filePath,
+              uri = Uri.parse(item.filePath),
+              duration = 0L,
+              durationFormatted = "",
+              size = 0L,
+              sizeFormatted = "",
+              dateModified = item.addedAt / 1000L,
+              dateAdded = item.addedAt / 1000L,
+              mimeType = "inode/directory",
+              bucketId = "network_${ref.connectionId}",
+              bucketDisplayName = resolvedConnectionName.orEmpty(),
+              width = 0,
+              height = 0,
+              fps = 0f,
+              resolution = "",
+              isAudio = false,
+            ),
+          isNetwork = true,
+          connectionId = ref.connectionId,
+          protocol = connection?.protocol,
+          connectionName = resolvedConnectionName,
+          sourcePath = ref.path,
+          isAvailable = available,
+          unavailableReasonRes = if (available) null else R.string.playlist_unavailable_connection,
+          isFolder = true,
+          folderRef = ref,
+        )
+      }
+    }
 
   private fun buildArchiveVideoItem(
     item: PlaylistItemEntity,

@@ -3494,4 +3494,8 @@
   <string name="playlist_recently_visited_empty_title">暂无最近访问的文件夹</string>
   <string name="playlist_recently_visited_empty_message">你播放过的本地或 SMB/FTP/WebDAV 网络视频所在的文件夹会显示在这里。</string>
   <string name="playlist_recently_visited_video_count">最近播放 %d 个</string>
+    <string name="playlist_convert_folder">转为播放列表</string>
+    <string name="playlist_created_from_folder">已创建播放列表“%1$s”（共 %2$d 项）</string>
+    <string name="playlist_folder_empty">文件夹中没有可播放媒体或子文件夹</string>
+    <string name="playlist_folder_badge">文件夹</string>
 </resources>

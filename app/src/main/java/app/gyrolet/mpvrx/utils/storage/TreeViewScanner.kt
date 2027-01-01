@@ -41,11 +41,13 @@ object TreeViewScanner : KoinComponent {
   private val metadataCache: VideoMetadataCacheRepository by inject()
 
   @Volatile private var cachedTree: TreeSnapshot? = null
-  private const val CACHE_TTL_MS = 10_000L
+  private const val CACHE_TTL_MS = 60_000L
 
   // Revalidates a stale snapshot off the UI path; each exact key is refreshed by one job at a time.
   private val treeRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val refreshingKeys = ConcurrentHashMap.newKeySet<String>()
+
+  fun hasCachedTree(): Boolean = cachedTree != null
 
   fun clearCache() {
     cachedTree = null
@@ -111,6 +113,7 @@ object TreeViewScanner : KoinComponent {
   private class TreeSnapshot(
     val key: String,
     val folders: Map<String, FolderNode>,
+    val generationToken: String? = null,
   ) {
     val createdAt = System.currentTimeMillis()
     val children by lazy { indexDirectChildren(folders) }
@@ -123,7 +126,7 @@ object TreeViewScanner : KoinComponent {
     ): TreeSnapshot {
       if (extras.isEmpty()) return this
       grantedTree?.let { if (extras == it.extras) return it.tree }
-      val tree = TreeSnapshot(key, withExtraFolders(context, folders, extras))
+      val tree = TreeSnapshot(key, withExtraFolders(context, folders, extras), generationToken)
       grantedTree = GrantedTree(extras, tree)
       return tree
     }
@@ -230,8 +233,45 @@ object TreeViewScanner : KoinComponent {
         )
 
       cachedTree?.let { cached ->
-        if (!forceFileSystemCheck && now - cached.createdAt < CACHE_TTL_MS && cached.key == cacheKey) {
-          return@withContext cached
+        if (!forceFileSystemCheck) {
+          if (cached.key == cacheKey) {
+            // Keep reusing the cached tree with zero rescans while MediaStore reports no
+            // video/audio changes; fall back to TTL on API < 30 where generation tokens are null.
+            val mediaStoreUnchanged =
+              cached.generationToken != null &&
+                MediaStoreGenerationGuard.isTokenCurrent(context, cached.generationToken)
+            if (mediaStoreUnchanged || now - cached.createdAt < CACHE_TTL_MS) {
+              return@withContext cached
+            }
+          }
+          // Serve the in-memory tree immediately while refreshing in the background so opening
+          // subfolders never stalls on a full device rescan after TTL expiry.
+          val sameScanBase =
+            cached.key == cacheKey ||
+              cached.key.startsWith(baseCacheKey(options, showNewLabels, thresholdDays).removeSuffix("|base"))
+          if (sameScanBase) {
+            if (refreshingKeys.add(cacheKey)) {
+              treeRefreshScope.launch {
+                try {
+                  buildAndPersist(
+                    context = context,
+                    options = options,
+                    forceFileSystemCheck = false,
+                    cacheKey = cacheKey,
+                    playedMediaTitles = playedMediaTitles,
+                    showNewLabels = showNewLabels,
+                    thresholdDays = thresholdDays,
+                    newLabelOverrides = newLabelOverrides,
+                  )
+                } catch (error: Exception) {
+                  Log.w(TAG, "Could not refresh in-memory tree snapshot", error)
+                } finally {
+                  refreshingKeys.remove(cacheKey)
+                }
+              }
+            }
+            return@withContext cached
+          }
         }
       }
 
@@ -239,7 +279,8 @@ object TreeViewScanner : KoinComponent {
       // MediaStore matches the generation it was built from, so restore it instead of walking again.
       if (!forceFileSystemCheck) {
         restoreTreeViewData(context, cacheKey)?.let { restored ->
-          return@withContext TreeSnapshot(cacheKey, restored).also { cachedTree = it }
+          val currentGen = MediaStoreGenerationGuard.currentToken(context)
+          return@withContext TreeSnapshot(cacheKey, restored, currentGen).also { cachedTree = it }
         }
         // Played titles and overrides change the exact key without changing the scan. Show the last
         // tree built with these scan options now and rebuild the exact one in the background, so
@@ -309,7 +350,8 @@ object TreeViewScanner : KoinComponent {
         newLabelOverrides = newLabelOverrides,
       )
 
-    val snapshot = TreeSnapshot(cacheKey, data).also { cachedTree = it }
+    val snapshotGeneration = observedGeneration ?: MediaStoreGenerationGuard.currentToken(context)
+    val snapshot = TreeSnapshot(cacheKey, data, snapshotGeneration).also { cachedTree = it }
     // The snapshot is only trustworthy while MediaStore still matches, so the generation that
     // describes it travels inside the payload. Both are dropped together when the library changes.
     val payload = MediaStoreGenerationGuard.withGeneration(encodeTreeViewData(data), observedGeneration)

@@ -3709,4 +3709,8 @@
   <string name="playlist_recently_visited_empty_title">No recently visited folders</string>
   <string name="playlist_recently_visited_empty_message">Folders containing videos you play locally or over SMB/FTP/WebDAV will appear here.</string>
   <string name="playlist_recently_visited_video_count">%d recent</string>
+    <string name="playlist_convert_folder">Turn into playlist</string>
+    <string name="playlist_created_from_folder">Created playlist &quot;%1$s&quot; (%2$d items)</string>
+    <string name="playlist_folder_empty">No playable media or subfolders found</string>
+    <string name="playlist_folder_badge">Folder</string>
 </resources>

@@ -198,6 +198,7 @@ fun FileSystemBrowserScreen(path: String? = null) {
   val showQuickPlayFab by appearancePreferences.showQuickPlayFab.collectAsState()
   val quickPlayFabDirect by appearancePreferences.quickPlayFabDirect.collectAsState()
   val playerPreferences = koinInject<app.gyrolet.mpvrx.preferences.PlayerPreferences>()
+  val playlistRepository = koinInject<app.gyrolet.mpvrx.database.repository.PlaylistRepository>()
 
   // ViewModel - use path parameter if provided, otherwise show roots
   val viewModel: FileSystemBrowserViewModel =
@@ -796,6 +797,47 @@ fun FileSystemBrowserScreen(path: String? = null) {
             onSelectAll = { selectionManager.selectAll() },
             onInvertSelection = { selectionManager.invertSelection() },
             onDeselectAll = { selectionManager.clear() },
+            additionalActions = {
+              if (!isInSelectionMode && !isAppRoot && !isArchiveBrowser && currentPath.isNotBlank()) {
+                app.gyrolet.mpvrx.ui.browser.components.BrowserTopBarActionButton(
+                  icon = Icons.RoundedFilled.PlaylistAdd,
+                  contentDescription = stringResource(R.string.playlist_convert_folder),
+                  onClick = {
+                    val folderName = breadcrumbs.lastOrNull()?.name ?: File(currentPath).name
+                    coroutineScope.launch {
+                      app.gyrolet.mpvrx.ui.browser.playlist.PlaylistFolderOps
+                        .createPlaylistFromLocalFolder(
+                          context = context,
+                          playlistRepository = playlistRepository,
+                          folderPath = currentPath,
+                          folderName = folderName,
+                        ).onSuccess { created ->
+                          app.gyrolet.mpvrx.ui.components.AppToast
+                            .makeText(
+                              context,
+                              context.getString(
+                                R.string.playlist_created_from_folder,
+                                created.playlistName,
+                                created.itemCount,
+                              ),
+                              app.gyrolet.mpvrx.ui.components.AppToast.LENGTH_SHORT,
+                            ).show()
+                          backstack.navigateTo(
+                            app.gyrolet.mpvrx.ui.browser.playlist.PlaylistDetailScreen(created.playlistId),
+                          )
+                        }.onFailure {
+                          app.gyrolet.mpvrx.ui.components.AppToast
+                            .makeText(
+                              context,
+                              context.getString(R.string.playlist_folder_empty),
+                              app.gyrolet.mpvrx.ui.components.AppToast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                  },
+                )
+              }
+            },
           )
         }
       },
@@ -1147,7 +1189,52 @@ fun FileSystemBrowserScreen(path: String? = null) {
           selectionManager.isSingleSelection &&
             (!app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY || onlyVideosSelected),
         showDelete = !app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY || onlyVideosSelected,
-        showAddToPlaylist = onlyVideosSelected,
+        showAddToPlaylist = selectedVideos.isNotEmpty() || selectedFolders.isNotEmpty(),
+        extraActions =
+          if (selectedFolders.size == 1 && selectedVideos.isEmpty()) {
+            listOf(
+              app.gyrolet.mpvrx.ui.browser.components.BrowserBottomBarAction(
+                icon = Icons.RoundedFilled.PlaylistPlay,
+                label = stringResource(R.string.playlist_convert_folder),
+                onClick = {
+                  val folder = selectedFolders.firstOrNull() ?: return@BrowserBottomBarAction
+                  selectionManager.clear()
+                  coroutineScope.launch {
+                    app.gyrolet.mpvrx.ui.browser.playlist.PlaylistFolderOps
+                      .createPlaylistFromLocalFolder(
+                        context = context,
+                        playlistRepository = playlistRepository,
+                        folderPath = folder.path,
+                        folderName = folder.name,
+                      ).onSuccess { created ->
+                        app.gyrolet.mpvrx.ui.components.AppToast
+                          .makeText(
+                            context,
+                            context.getString(
+                              R.string.playlist_created_from_folder,
+                              created.playlistName,
+                              created.itemCount,
+                            ),
+                            app.gyrolet.mpvrx.ui.components.AppToast.LENGTH_SHORT,
+                          ).show()
+                        backstack.navigateTo(
+                          app.gyrolet.mpvrx.ui.browser.playlist.PlaylistDetailScreen(created.playlistId),
+                        )
+                      }.onFailure {
+                        app.gyrolet.mpvrx.ui.components.AppToast
+                          .makeText(
+                            context,
+                            context.getString(R.string.playlist_folder_empty),
+                            app.gyrolet.mpvrx.ui.components.AppToast.LENGTH_SHORT,
+                          ).show()
+                      }
+                  }
+                },
+              ),
+            )
+          } else {
+            emptyList()
+          },
         modifier = Modifier.padding(bottom = 0.dp),
       )
     }
@@ -1417,7 +1504,16 @@ fun FileSystemBrowserScreen(path: String? = null) {
     // Add to Playlist Dialog
     AddToPlaylistDialog(
       isOpen = addToPlaylistDialogOpen.value,
-      candidates = selectedVideos.toPlaylistCandidates(),
+      candidates =
+        selectedFolders.map { folder ->
+          app.gyrolet.mpvrx.ui.browser.dialogs.PlaylistAddCandidate(
+            path =
+              app.gyrolet.mpvrx.domain.playlist.PlaylistFolderUri
+                .createLocal(folder.path),
+            name = folder.name,
+            isAudio = false,
+          )
+        } + selectedVideos.toPlaylistCandidates(),
       onDismiss = { addToPlaylistDialogOpen.value = false },
       onSuccess = {
         selectionManager.clear()

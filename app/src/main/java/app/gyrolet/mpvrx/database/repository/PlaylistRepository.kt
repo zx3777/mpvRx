@@ -330,9 +330,10 @@ class PlaylistRepository(
         if (items.isNotEmpty()) {
           val hasAudioItems =
             items.any {
-              app.gyrolet.mpvrx.utils.storage.FileTypeUtils.isAudioFile(
-                java.io.File(it.filePath),
-              )
+              !app.gyrolet.mpvrx.domain.playlist.PlaylistFolderUri.isFolderUri(it.filePath) &&
+                app.gyrolet.mpvrx.utils.storage.FileTypeUtils.isAudioFile(
+                  java.io.File(it.filePath),
+                )
             }
           if (hasAudioItems) {
             effectiveIsAudio = true

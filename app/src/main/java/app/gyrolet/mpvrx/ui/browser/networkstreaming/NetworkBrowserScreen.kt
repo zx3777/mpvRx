@@ -135,6 +135,7 @@ data class NetworkBrowserScreen(
     val browserPreferences = koinInject<BrowserPreferences>()
     val bookmarkPreferences = koinInject<NetworkBookmarkPreferences>()
     val playlistRepository = koinInject<PlaylistRepository>()
+    val networkRepository = koinInject<app.gyrolet.mpvrx.repository.NetworkRepository>()
 
     val isPickerMode = targetPlaylistId != null
 
@@ -218,11 +219,12 @@ data class NetworkBrowserScreen(
     // how the local flow filters (video.path == isAudio). Outside picker mode the browser keeps
     // following its include-audio preference.
     fun isSelectable(file: NetworkFile): Boolean =
-      when (targetPlaylistIsAudio) {
-        null -> file.isPlayableNetworkMedia(showAudio)
-        true -> file.isPlayableNetworkAudio()
-        false -> file.isPlayableNetworkVideo()
-      }
+      file.isDirectory ||
+        when (targetPlaylistIsAudio) {
+          null -> file.isPlayableNetworkMedia(showAudio)
+          true -> file.isPlayableNetworkAudio()
+          false -> file.isPlayableNetworkVideo()
+        }
 
     // Only the media files currently visible (search applied) are selectable, so select-all and
     // select-invert match what the user can actually see.
@@ -262,12 +264,24 @@ data class NetworkBrowserScreen(
           playlistRepository.addItemsToPlaylist(
             target,
             selected.map { file ->
-              PlaylistItemInput(
-                filePath = NetworkPlaybackUri.create(connectionId, file.path),
-                fileName = file.name,
-                // -1 means the share did not report a size.
-                fileSize = file.size.takeIf { it > 0L },
-              )
+              if (file.isDirectory) {
+                PlaylistItemInput(
+                  filePath =
+                    app.gyrolet.mpvrx.domain.playlist.PlaylistFolderUri.createNetwork(
+                      connectionId = connectionId,
+                      path = file.path,
+                      connectionName = connection?.name ?: connectionName,
+                    ),
+                  fileName = file.name,
+                )
+              } else {
+                PlaylistItemInput(
+                  filePath = NetworkPlaybackUri.create(connectionId, file.path),
+                  fileName = file.name,
+                  // -1 means the share did not report a size.
+                  fileSize = file.size.takeIf { it > 0L },
+                )
+              }
             },
           )
         }
@@ -279,6 +293,43 @@ data class NetworkBrowserScreen(
           ).show()
         // Leave the whole picker flow (this browser plus the source picker that opened it).
         backstack.popUpTo { it is PlaylistDetailScreen }
+      }
+    }
+
+    fun convertNetworkFolderToPlaylist(
+      folderPath: String,
+      folderName: String,
+    ) {
+      scope.launch {
+        app.gyrolet.mpvrx.ui.browser.playlist.PlaylistFolderOps
+          .createPlaylistFromNetworkFolder(
+            playlistRepository = playlistRepository,
+            networkRepository = networkRepository,
+            connectionId = connectionId,
+            connectionName = connection?.name ?: connectionName,
+            folderPath = folderPath,
+            folderName = folderName,
+            includeAudio = showAudio,
+          ).onSuccess { created ->
+            Toast
+              .makeText(
+                context,
+                context.getString(
+                  R.string.playlist_created_from_folder,
+                  created.playlistName,
+                  created.itemCount,
+                ),
+                Toast.LENGTH_SHORT,
+              ).show()
+            backstack.navigateTo(PlaylistDetailScreen(created.playlistId))
+          }.onFailure {
+            Toast
+              .makeText(
+                context,
+                context.getString(R.string.playlist_folder_empty),
+                Toast.LENGTH_SHORT,
+              ).show()
+          }
       }
     }
 
@@ -365,6 +416,21 @@ data class NetworkBrowserScreen(
             onInvertSelection = { selectionManager.invertSelection() },
             onDeselectAll = { selectionManager.clear() },
             additionalActions = {
+              if (!isPickerMode && !selectionManager.isInSelectionMode && canBookmarkCurrentFolder) {
+                IconButton(
+                  onClick = {
+                    convertNetworkFolderToPlaylist(
+                      folderPath = normalizedPath.value,
+                      folderName = currentFolderName ?: normalizedPath.segments.lastOrNull() ?: connectionName,
+                    )
+                  },
+                ) {
+                  Icon(
+                    imageVector = Icons.RoundedFilled.PlaylistAdd,
+                    contentDescription = stringResource(R.string.playlist_convert_folder),
+                  )
+                }
+              }
               if (canBookmarkCurrentFolder) {
                 IconButton(
                   onClick = {
@@ -402,8 +468,43 @@ data class NetworkBrowserScreen(
       },
       bottomBar = {
         if (hasBottomAction) {
-          BrowserBottomActionButton(stringResource(R.string.playlist_add_videos_button, selectedFiles.size)) {
-            if (isPickerMode) addSelectedToPlaylist() else addToPlaylistDialogOpen.value = true
+          val singleSelectedFolder =
+            if (!isPickerMode && selectedFiles.size == 1 && selectedFiles.first().isDirectory) {
+              selectedFiles.first()
+            } else {
+              null
+            }
+          if (singleSelectedFolder != null) {
+            androidx.compose.foundation.layout.Row(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 16.dp, vertical = 12.dp),
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              androidx.compose.material3.OutlinedButton(
+                onClick = { addToPlaylistDialogOpen.value = true },
+                modifier = Modifier.weight(1f),
+              ) {
+                Text(stringResource(R.string.ui_add_to_playlist))
+              }
+              androidx.compose.material3.Button(
+                onClick = {
+                  selectionManager.clear()
+                  convertNetworkFolderToPlaylist(
+                    folderPath = singleSelectedFolder.path,
+                    folderName = singleSelectedFolder.name,
+                  )
+                },
+                modifier = Modifier.weight(1f),
+              ) {
+                Text(stringResource(R.string.playlist_convert_folder))
+              }
+            }
+          } else {
+            BrowserBottomActionButton(stringResource(R.string.playlist_add_videos_button, selectedFiles.size)) {
+              if (isPickerMode) addSelectedToPlaylist() else addToPlaylistDialogOpen.value = true
+            }
           }
         }
       },
@@ -427,17 +528,25 @@ data class NetworkBrowserScreen(
         bottomClearance = if (hasBottomAction) 0.dp else LocalNavigationBarHeight.current,
         onRefresh = { viewModel.loadFiles() },
         onFolderClick = { folder ->
-          backstack.navigateTo(
-            NetworkBrowserScreen(
-              connectionId = connectionId,
-              connectionName = connectionName,
-              currentPath = folder.path,
-              currentFolderName = folder.name,
-              targetPlaylistId = targetPlaylistId,
-              targetPlaylistIsAudio = targetPlaylistIsAudio,
-            ),
-          )
+          if (selectionManager.isInSelectionMode) {
+            if (folder.path in selectablePaths) selectionManager.toggleFromUser(folder)
+          } else {
+            backstack.navigateTo(
+              NetworkBrowserScreen(
+                connectionId = connectionId,
+                connectionName = connectionName,
+                currentPath = folder.path,
+                currentFolderName = folder.name,
+                targetPlaylistId = targetPlaylistId,
+                targetPlaylistIsAudio = targetPlaylistIsAudio,
+              ),
+            )
+          }
         },
+        onFolderLongClick = { folder ->
+          if (folder.path in selectablePaths) selectionManager.handleLongClick(folder)
+        },
+        isFolderSelected = { folder -> selectionManager.isSelected(folder) },
         onVideoClick = { video ->
           if (isPickerMode || selectionManager.isInSelectionMode) {
             if (video.path in selectablePaths) selectionManager.toggleFromUser(video)
@@ -480,11 +589,24 @@ data class NetworkBrowserScreen(
           isOpen = addToPlaylistDialogOpen.value,
           candidates =
             selectedFiles.map { file ->
-              PlaylistAddCandidate(
-                path = NetworkPlaybackUri.create(connectionId, file.path),
-                name = file.name,
-                isAudio = file.isPlayableNetworkAudio(),
-              )
+              if (file.isDirectory) {
+                PlaylistAddCandidate(
+                  path =
+                    app.gyrolet.mpvrx.domain.playlist.PlaylistFolderUri.createNetwork(
+                      connectionId = connectionId,
+                      path = file.path,
+                      connectionName = connection?.name ?: connectionName,
+                    ),
+                  name = file.name,
+                  isAudio = false,
+                )
+              } else {
+                PlaylistAddCandidate(
+                  path = NetworkPlaybackUri.create(connectionId, file.path),
+                  name = file.name,
+                  isAudio = file.isPlayableNetworkAudio(),
+                )
+              }
             },
           onDismiss = { addToPlaylistDialogOpen.value = false },
           onSuccess = { selectionManager.clear() },
@@ -604,6 +726,8 @@ private fun NetworkBrowserContent(
   bottomClearance: Dp,
   onRefresh: suspend () -> Unit,
   onFolderClick: (NetworkFile) -> Unit,
+  onFolderLongClick: ((NetworkFile) -> Unit)? = null,
+  isFolderSelected: (NetworkFile) -> Boolean = { false },
   onVideoClick: (NetworkFile) -> Unit,
   onVideoLongClick: ((NetworkFile) -> Unit)? = null,
   isVideoSelected: (NetworkFile) -> Boolean = { false },
@@ -686,6 +810,7 @@ private fun NetworkBrowserContent(
         remember(filteredFiles, includeAudio) {
           filteredFiles.filter { it.isPlayableNetworkMedia(includeAudio) || it.isNetworkPlaylistFile() }
         }
+      val folderIndices = remember(folders) { folders.mapIndexed { index, file -> file.path to index }.toMap() }
       val videoIndices = remember(videos) { videos.mapIndexed { index, file -> file.path to index }.toMap() }
       val images =
         remember(filteredFiles, includeImages) {
@@ -782,6 +907,14 @@ private fun NetworkBrowserContent(
                 NetworkFolderCard(
                   file = folder,
                   onClick = { onFolderClick(folder) },
+                  onLongClick = onFolderLongClick?.let { handler -> { handler(folder) } },
+                  isSelected = isFolderSelected(folder),
+                  selectionNeighbors =
+                    mediaSelectionNeighbors(
+                      folderIndices[folder.path] ?: -1,
+                      folders.size,
+                      gridColumns,
+                    ) { neighbor -> isFolderSelected(folders[neighbor]) },
                   isGridMode = true,
                 )
               }
@@ -833,6 +966,14 @@ private fun NetworkBrowserContent(
                 NetworkFolderCard(
                   file = folder,
                   onClick = { onFolderClick(folder) },
+                  onLongClick = onFolderLongClick?.let { handler -> { handler(folder) } },
+                  isSelected = isFolderSelected(folder),
+                  selectionNeighbors =
+                    mediaSelectionNeighbors(
+                      folderIndices[folder.path] ?: -1,
+                      folders.size,
+                      1,
+                    ) { neighbor -> isFolderSelected(folders[neighbor]) },
                   isGridMode = false,
                 )
               }

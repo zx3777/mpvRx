@@ -39,6 +39,7 @@ import app.gyrolet.mpvrx.utils.storage.MediaStoreGenerationGuard
 import app.gyrolet.mpvrx.utils.storage.TreeViewScanner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -126,8 +127,9 @@ class FileSystemBrowserViewModel(
   val watchedVideoIds: StateFlow<Set<Long>> = _watchedVideoIds.asStateFlow()
 
   // Loading state - similar to Fossify's showProgressBar/hideProgressBar
-  // Cold starts must show the same loading state as Folders before asynchronous root discovery.
-  private val _isLoading = MutableStateFlow(true)
+  // Only cold root discovery without a cached tree starts in loading state; opening subfolders
+  // uses a delayed indicator so cached tree navigation never flashes the full-screen scanner.
+  private val _isLoading = MutableStateFlow(initialPath == null && !TreeViewScanner.hasCachedTree())
   val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
   // Error state for displaying error messages
@@ -156,6 +158,7 @@ class FileSystemBrowserViewModel(
   // Track previous item count per path to detect if folder became empty
   private val itemCountByPath = mutableMapOf<String, Int>()
   private var directoryLoadJob: Job? = null
+  private var loadingIndicatorJob: Job? = null
   private var watchActive = false
   private val liveDirectoryWatcher = VisibleDirectoryWatcher { MediaLibraryEvents.notifyChanged() }
 
@@ -765,11 +768,23 @@ class FileSystemBrowserViewModel(
    */
   private fun loadCurrentDirectory(forceFileSystemCheck: Boolean = false) {
     directoryLoadJob?.cancel()
+    loadingIndicatorJob?.cancel()
     val path = _currentPath.value
     directoryLoadJob =
       viewModelScope.launch {
         val scanRevision = changeRevision.get()
-        _isLoading.value = loadedDirectoryPath != path
+        val needsLoadingState = loadedDirectoryPath != path
+        if (needsLoadingState) {
+          if (initialPath == null && !TreeViewScanner.hasCachedTree() && loadedDirectoryPath == null) {
+            _isLoading.value = true
+          } else {
+            loadingIndicatorJob =
+              viewModelScope.launch {
+                delay(350L)
+                if (loadedDirectoryPath != path) _isLoading.value = true
+              }
+          }
+        }
         _error.value = null
         // Don't reset the flag here - let navigation handle it
 
@@ -851,6 +866,7 @@ class FileSystemBrowserViewModel(
                 val items = withVideos(scannedItems, known.videos)
 
                 unsortedItemsState.value = items
+                loadingIndicatorJob?.cancel()
                 _isLoading.value = false
                 loadedDirectoryPath = path
                 reconcileItemChanges(path, items, scanRevision)
@@ -892,6 +908,7 @@ class FileSystemBrowserViewModel(
           showDirectoryLoadError(path, e)
           Log.e(TAG, "Exception loading directory", e)
         } finally {
+          loadingIndicatorJob?.cancel()
           if (isActive) _isLoading.value = false
         }
       }

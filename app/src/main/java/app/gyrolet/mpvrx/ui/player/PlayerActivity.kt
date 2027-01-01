@@ -10282,7 +10282,10 @@ open class PlayerActivity :
     }
 
     val loadedPlaylist = playlistRepository.getPlaylistById(pid)
-    val loadedItems = playlistRepository.getPlaylistItems(pid)
+    val loadedItems =
+      playlistRepository
+        .getPlaylistItems(pid)
+        .filterNot { app.gyrolet.mpvrx.domain.playlist.PlaylistFolderUri.isFolderUri(it.filePath) }
     val items =
       loadedItems.map {
         val path = M3UParser.normalizeLocalMediaReference(it.filePath)
