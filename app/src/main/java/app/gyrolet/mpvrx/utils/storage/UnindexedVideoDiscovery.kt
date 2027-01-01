@@ -43,6 +43,7 @@ object UnindexedVideoDiscovery {
   private const val TAG = "UnindexedVideoDiscovery"
   private const val PREFS = "unindexed_video_discovery"
   private const val HAD_UNINDEXED = "had_unindexed"
+  private const val SAVED_PATHS = "unindexed_paths"
   private const val LISTING_TTL_MS = 30_000L
   private const val SCAN_RETRY_MS = 60_000L
   private val mutex = Mutex()
@@ -126,6 +127,8 @@ object UnindexedVideoDiscovery {
             StorageVolumeUtils.getVolumePath(volume)?.let { queue.addLast(File(it)) }
           }
 
+          val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+          val previousPaths = prefs.getStringSet(SAVED_PATHS, null)
           val visited = hashSetOf<String>()
           val found = linkedMapOf<String, Video>()
           var lastPublish = SystemClock.elapsedRealtime()
@@ -185,17 +188,25 @@ object UnindexedVideoDiscovery {
             // for unrelated directories. Retain old entries until the complete pass can prune them.
             if (++processed % 32 == 0) delay(10)
             if (now - lastPublish >= 1_500L && found.isNotEmpty()) {
-              publish(context, (snapshot.videos.associateBy { it.path } + found).values.toList())
+              val hasNewUnindexed = previousPaths == null || !previousPaths.containsAll(found.keys)
+              publish(
+                context,
+                (snapshot.videos.associateBy { it.path } + found).values.toList(),
+                invalidateCaches = hasNewUnindexed,
+              )
               lastPublish = now
             }
           }
           currentCoroutineContext().ensureActive()
           directories.keys.retainAll(visited)
-          val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-          val invalidateSavedFallback = !completedFirstPass && prefs.getBoolean(HAD_UNINDEXED, false)
-          publish(context, found.values.toList(), invalidateSavedFallback)
+          val currentPaths = found.keys.toSet()
+          val changedFromSaved = previousPaths == null || previousPaths != currentPaths
+          publish(context, found.values.toList(), force = false, invalidateCaches = changedFromSaved)
           completedFirstPass = true
-          prefs.edit().putBoolean(HAD_UNINDEXED, found.isNotEmpty()).apply()
+          prefs.edit()
+            .putBoolean(HAD_UNINDEXED, found.isNotEmpty())
+            .putStringSet(SAVED_PATHS, currentPaths)
+            .apply()
           discovered = true
         } catch (cancelled: CancellationException) {
           throw cancelled
@@ -251,6 +262,7 @@ object UnindexedVideoDiscovery {
     context: Context,
     videos: List<Video>,
     force: Boolean = false,
+    invalidateCaches: Boolean = true,
   ) {
     val next = videos.sortedBy { it.path }
     if (!force && next == snapshot.videos) return
@@ -263,6 +275,7 @@ object UnindexedVideoDiscovery {
         .apply()
     }
     snapshot = Snapshot(next, next.groupBy { storagePathKey(it.bucketId).orEmpty() })
+    if (!invalidateCaches) return
     // A mode may not have a collector yet. Invalidate its saved list as well as the in-memory
     // folder snapshot; the MediaStore generation does not change for these filesystem events.
     MediaLibraryCache.clear(context)

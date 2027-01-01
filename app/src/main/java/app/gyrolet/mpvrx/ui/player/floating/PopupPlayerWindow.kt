@@ -69,6 +69,7 @@ internal fun PlaybackQueueState.popupVideo(next: Boolean): PlaybackItem? {
 internal class PopupPlayerWindow(
   context: Context,
   private val preferences: PlayerPreferences,
+  private val onAudioOnly: () -> Unit,
   private val onExpand: () -> Unit,
   private val onClose: () -> Unit,
   private val onPlayPause: () -> Unit,
@@ -129,6 +130,10 @@ internal class PopupPlayerWindow(
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.END
     }
+  private val audioOnlyButton =
+    iconButton(R.drawable.ic_pip_audio_only, R.string.pref_notification_visibility_audio).apply {
+      setOnClickListener { onAudioOnly() }
+    }
   private val expandButton =
     iconButton(Icons.Platform.Fullscreen, R.string.popup_play_expand).apply { setOnClickListener { onExpand() } }
   private val closeButton =
@@ -169,6 +174,7 @@ internal class PopupPlayerWindow(
       visibility = View.INVISIBLE
       background = controlScrim(GradientDrawable.Orientation.TOP_BOTTOM)
       addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+      addView(audioOnlyButton)
       addView(expandButton)
       addView(closeButton)
     }
@@ -860,7 +866,7 @@ internal class PopupPlayerWindow(
     chromeSize = metrics
     val scale = minOf(width / (280f * density), height / (165f * density)).coerceIn(0.55f, 1.4f)
     val rowHeight = dp(48f * scale).coerceIn(1, (height / 3).coerceAtLeast(1))
-    val sideButton = rowHeight.coerceAtMost((width / 3).coerceAtLeast(1))
+    val sideButton = rowHeight.coerceAtMost((width / 4).coerceAtLeast(1))
     val mainButton = dp(60f * scale).coerceIn(1, (width - 2 * sideButton).coerceAtLeast(1))
 
     fun resize(view: View, w: Int, h: Int) {
@@ -881,6 +887,7 @@ internal class PopupPlayerWindow(
 
     resize(topBar, ViewGroup.LayoutParams.MATCH_PARENT, rowHeight)
     resize(bottomBar, ViewGroup.LayoutParams.MATCH_PARENT, rowHeight)
+    resizeIcon(audioOnlyButton, sideButton, 21f)
     resizeIcon(expandButton, sideButton, 21f)
     resizeIcon(closeButton, sideButton, 21f)
     resizeIcon(previousButton, sideButton, 25f)

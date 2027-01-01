@@ -286,28 +286,8 @@ object TreeViewScanner : KoinComponent {
         // tree built with these scan options now and rebuild the exact one in the background, so
         // reopening stays instant and the NEW badges catch up shortly after.
         restoreTreeViewData(context, baseCacheKey(options, showNewLabels, thresholdDays))?.let { stale ->
-          val snapshot = TreeSnapshot(cacheKey, stale).also { cachedTree = it }
-          if (refreshingKeys.add(cacheKey)) {
-            treeRefreshScope.launch {
-              try {
-                buildAndPersist(
-                  context = context,
-                  options = options,
-                  forceFileSystemCheck = false,
-                  cacheKey = cacheKey,
-                  playedMediaTitles = playedMediaTitles,
-                  showNewLabels = showNewLabels,
-                  thresholdDays = thresholdDays,
-                  newLabelOverrides = newLabelOverrides,
-                )
-              } catch (error: Exception) {
-                Log.w(TAG, "Could not refresh tree snapshot", error)
-              } finally {
-                refreshingKeys.remove(cacheKey)
-              }
-            }
-          }
-          return@withContext snapshot
+          val currentGen = MediaStoreGenerationGuard.currentToken(context)
+          return@withContext TreeSnapshot(cacheKey, stale, currentGen).also { cachedTree = it }
         }
       }
 
@@ -336,8 +316,7 @@ object TreeViewScanner : KoinComponent {
   ): TreeSnapshot {
     // Read before building: recording the generation afterwards would bless a MediaStore newer
     // than the data, and the next cold boot would keep a stale tree.
-    val observedGeneration =
-      if (forceFileSystemCheck) null else MediaStoreGenerationGuard.currentToken(context)
+    val observedGeneration = MediaStoreGenerationGuard.currentToken(context)
 
     val data =
       buildTreeViewData(
@@ -354,7 +333,7 @@ object TreeViewScanner : KoinComponent {
     val snapshot = TreeSnapshot(cacheKey, data, snapshotGeneration).also { cachedTree = it }
     // The snapshot is only trustworthy while MediaStore still matches, so the generation that
     // describes it travels inside the payload. Both are dropped together when the library changes.
-    val payload = MediaStoreGenerationGuard.withGeneration(encodeTreeViewData(data), observedGeneration)
+    val payload = MediaStoreGenerationGuard.withGeneration(encodeTreeViewData(data), snapshotGeneration)
     if (payload != null) {
       TreeViewCache.save(context, cacheKey, payload)
       TreeViewCache.save(context, baseCacheKey(options, showNewLabels, thresholdDays), payload)

@@ -136,11 +136,7 @@ class MediaLibraryViewModel(
     viewModelScope.launch(Dispatchers.IO) {
       // Restore before consuming refreshes so a slow cache read cannot overwrite a newer list.
       val restored = loadCachedVideos()
-      if (!restored ||
-        foldersPreferences.hiddenScanEnabled(HiddenScanScope.LIBRARY) ||
-        UnindexedVideoDiscovery.hasVideos ||
-        _videos.value.any { it.uri.scheme == "file" }
-      ) {
+      if (!restored) {
         loadData(force = true)
       }
       // Finish the lightweight listing, retaining only the newest queued request. Cancelling

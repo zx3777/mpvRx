@@ -229,12 +229,7 @@ class MPVPipHelper(
         app.gyrolet.mpvrx.R.drawable.ic_pip_audio_only,
         PIP_AUDIO_ONLY,
       )
-    val maxActions = runCatching { activity.maxNumPictureInPictureActions }.getOrDefault(3)
-    return if (maxActions >= 4) {
-      listOf(rewindAction, playPauseAction, forwardAction, audioOnlyAction)
-    } else {
-      listOf(rewindAction, playPauseAction, audioOnlyAction)
-    }
+    return listOf(rewindAction, playPauseAction, forwardAction, audioOnlyAction)
   }
 
   private fun createRemoteAction(

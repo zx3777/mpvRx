@@ -127,10 +127,9 @@ class FileSystemBrowserViewModel(
   val watchedVideoIds: StateFlow<Set<Long>> = _watchedVideoIds.asStateFlow()
 
   // Loading state - similar to Fossify's showProgressBar/hideProgressBar
-  // Only cold root discovery without a cached tree starts in loading state; opening subfolders
-  // uses a delayed indicator so cached tree navigation never flashes the full-screen scanner.
-  private val isColdRootBrowser = initialPath == null
-  private val _isLoading = MutableStateFlow(isColdRootBrowser && !TreeViewScanner.hasCachedTree())
+  // Use a delayed indicator so restoring the persisted disk tree or opening cached subfolders
+  // never flashes the full-screen scanner.
+  private val _isLoading = MutableStateFlow(false)
   val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
   // Error state for displaying error messages
@@ -776,15 +775,11 @@ class FileSystemBrowserViewModel(
         val scanRevision = changeRevision.get()
         val needsLoadingState = loadedDirectoryPath != path
         if (needsLoadingState) {
-          if (isColdRootBrowser && !TreeViewScanner.hasCachedTree() && loadedDirectoryPath == null) {
-            _isLoading.value = true
-          } else {
-            loadingIndicatorJob =
-              viewModelScope.launch {
-                delay(350L)
-                if (loadedDirectoryPath != path) _isLoading.value = true
-              }
-          }
+          loadingIndicatorJob =
+            viewModelScope.launch {
+              delay(350L)
+              if (loadedDirectoryPath != path) _isLoading.value = true
+            }
         }
         _error.value = null
         // Don't reset the flag here - let navigation handle it

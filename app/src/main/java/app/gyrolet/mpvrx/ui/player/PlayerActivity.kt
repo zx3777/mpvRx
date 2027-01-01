@@ -2062,6 +2062,9 @@ open class PlayerActivity :
   }
 
   private fun switchFromPipToAudioOnly() {
+    wasInPipMode = false
+    pendingPipExitResolution = false
+    handledPipDismissal = false
     backgroundPlaybackOnce = true
     isBackgroundPlaybackSessionActive = true
     startBackgroundPlayback(forceAudioOnly = true)

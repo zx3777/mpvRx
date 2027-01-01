@@ -843,7 +843,9 @@ class FolderListViewModel(
           Log.d(TAG, "Scanned ${mediaStoreFolders.size} MediaStore and ${indexedFolders.size} indexed folders")
 
           var hiddenFolderKeys: Set<String> = indexedKeys
-          if (foldersPreferences.hiddenScanEnabled(HiddenScanScope.FOLDERS)) {
+          if (foldersPreferences.hiddenScanEnabled(HiddenScanScope.FOLDERS) &&
+            (!skipMediaStoreScan || !hasExistingData || forceFileSystemCheck)
+          ) {
             if (!hasExistingData && !silent) {
               _scanStatus.value =
                 if (forceFileSystemCheck || indexedFolders.isEmpty()) {

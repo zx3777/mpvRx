@@ -1132,6 +1132,7 @@ class MediaPlaybackService :
         PopupPlayerWindow(
           context = this,
           preferences = playerPreferences,
+          onAudioOnly = ::switchPopupToAudioOnly,
           onExpand = ::openPlayerFromPopup,
           onClose = ::closeFromMediaControls,
           onPlayPause = {
@@ -1277,6 +1278,21 @@ class MediaPlaybackService :
 
   private fun notifyPopupFailure() {
     AppToast.error(this, getString(R.string.popup_play_failed))
+  }
+
+  private fun switchPopupToAudioOnly() {
+    setPlaylistInfo(isAudio = true)
+    backgroundRequested = true
+    stopBackgroundHandler.removeCallbacks(stopBackgroundRunnable)
+    PlaybackSession.markBackground()
+    hidePopupPlayer()
+    if (!PlaybackSession.state.value.paused) {
+      takeAudioOwnership(reclaim = false)
+    }
+    updatePlaybackWakeLock()
+    updateMediaSessionMetadata()
+    updateMediaSessionPlaybackState()
+    updateNotification()
   }
 
   private fun openPlayerFromPopup() {

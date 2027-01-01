@@ -343,18 +343,8 @@ open class MainActivity : AppCompatActivity() {
     PlayerSheetTransitions.clearBrowserCache()
     // Interactive again without the player having taken over, so its expansion is void.
     PlayerSheetTransitions.abandonExpansion()
-    mediaDiscoveryJob?.cancel()
-    mediaDiscoveryJob =
-      lifecycleScope.launch(Dispatchers.IO) {
-        // Let the cached browser draw first. A second bounded pass catches extraction that was
-        // still finishing when the user switched back; there is no continuous storage polling.
-        delay(350L)
-        app.gyrolet.mpvrx.utils.storage.UnindexedVideoDiscovery
-          .refresh(applicationContext)
-        delay(2_000L)
-        app.gyrolet.mpvrx.utils.storage.UnindexedVideoDiscovery
-          .refresh(applicationContext)
-      }
+    // Avoid walking the entire filesystem twice on every cold start / resume;
+    // unindexed discovery runs on explicit refresh instead of invalidating persisted caches.
   }
 
   override fun onPause() {
