@@ -129,7 +129,8 @@ class FileSystemBrowserViewModel(
   // Loading state - similar to Fossify's showProgressBar/hideProgressBar
   // Only cold root discovery without a cached tree starts in loading state; opening subfolders
   // uses a delayed indicator so cached tree navigation never flashes the full-screen scanner.
-  private val _isLoading = MutableStateFlow(initialPath == null && !TreeViewScanner.hasCachedTree())
+  private val isColdRootBrowser = initialPath == null
+  private val _isLoading = MutableStateFlow(isColdRootBrowser && !TreeViewScanner.hasCachedTree())
   val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
   // Error state for displaying error messages
@@ -775,7 +776,7 @@ class FileSystemBrowserViewModel(
         val scanRevision = changeRevision.get()
         val needsLoadingState = loadedDirectoryPath != path
         if (needsLoadingState) {
-          if (initialPath == null && !TreeViewScanner.hasCachedTree() && loadedDirectoryPath == null) {
+          if (isColdRootBrowser && !TreeViewScanner.hasCachedTree() && loadedDirectoryPath == null) {
             _isLoading.value = true
           } else {
             loadingIndicatorJob =

@@ -1765,7 +1765,7 @@ private fun PlaylistFolderCard(
       }
 
       app.gyrolet.mpvrx.ui.browser.cards.SelectionIndicator(
-        isSelected = isSelected,
+        selected = isSelected,
         modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
       )
     }
