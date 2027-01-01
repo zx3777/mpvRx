@@ -122,6 +122,18 @@ fun NetworkFolderCard(
             textAlign = if (centerGridTitles) TextAlign.Center else TextAlign.Start,
             modifier = Modifier.fillMaxWidth(),
           )
+          if (file.lastModified > 0) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+              formatCardDate(file.lastModified),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              textAlign = if (centerGridTitles) TextAlign.Center else TextAlign.Start,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
         }
       } else {
         Row(
@@ -157,6 +169,16 @@ fun NetworkFolderCard(
               maxLines = maxLines,
               overflow = TextOverflow.Ellipsis,
             )
+            if (file.lastModified > 0) {
+              Spacer(modifier = Modifier.height(2.dp))
+              Text(
+                formatCardDate(file.lastModified),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
           }
         }
       }

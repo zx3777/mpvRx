@@ -234,44 +234,22 @@ fun NetworkVideoCard(
             textAlign = if (centerGridTitles) TextAlign.Center else TextAlign.Start,
             modifier = Modifier.fillMaxWidth(),
           )
-          Spacer(modifier = Modifier.height(4.dp))
-          FlowRow(
-            horizontalArrangement =
-              if (centerGridTitles) {
-                androidx.compose.foundation.layout.Arrangement.Center
-              } else {
-                androidx.compose.foundation.layout.Arrangement.Start
-              },
-            verticalArrangement =
-              androidx.compose.foundation.layout.Arrangement
-                .spacedBy(4.dp),
-          ) {
-            if (showSizeChip && file.size > 0) {
-              Text(
-                formatCardFileSize(file.size),
-                style = MaterialTheme.typography.labelSmall,
-                modifier =
-                  Modifier
-                    .background(
-                      MaterialTheme.colorScheme.surfaceContainerHigh,
-                      AppShapeScale.small,
-                    ).padding(horizontal = 8.dp, vertical = 4.dp),
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-            }
-            if (showDateChip && file.lastModified > 0) {
-              Text(
-                formatCardDate(file.lastModified),
-                style = MaterialTheme.typography.labelSmall,
-                modifier =
-                  Modifier
-                    .background(
-                      MaterialTheme.colorScheme.surfaceContainerHigh,
-                      AppShapeScale.small,
-                    ).padding(horizontal = 8.dp, vertical = 4.dp),
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-            }
+          val gridMetaText =
+            buildList {
+              if (file.size > 0) add(formatCardFileSize(file.size))
+              if (file.lastModified > 0) add(formatCardDate(file.lastModified))
+            }.joinToString(" / ")
+          if (gridMetaText.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+              gridMetaText,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              textAlign = if (centerGridTitles) TextAlign.Center else TextAlign.Start,
+              modifier = Modifier.fillMaxWidth(),
+            )
           }
         }
       } else {
@@ -334,40 +312,41 @@ fun NetworkVideoCard(
               maxLines = maxLines,
               overflow = TextOverflow.Ellipsis,
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            FlowRow(
-              horizontalArrangement =
-                androidx.compose.foundation.layout.Arrangement
-                  .spacedBy(4.dp),
-              verticalArrangement =
-                androidx.compose.foundation.layout.Arrangement
-                  .spacedBy(4.dp),
-            ) {
-              if (showSizeChip && file.size > 0) {
-                Text(
-                  formatCardFileSize(file.size),
-                  style = MaterialTheme.typography.labelSmall,
-                  modifier =
-                    Modifier
-                      .background(
-                        MaterialTheme.colorScheme.surfaceContainerHigh,
-                        AppShapeScale.small,
-                      ).padding(horizontal = 8.dp, vertical = 4.dp),
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
+            val extDot = file.name.lastIndexOf('.')
+            val extLabel =
+              if (extDot > 0) {
+                file.name.substring(extDot + 1).uppercase().takeIf { it.isNotBlank() && it.length <= 5 }
+              } else {
+                null
               }
-              if (showDateChip && file.lastModified > 0) {
-                Text(
-                  formatCardDate(file.lastModified),
-                  style = MaterialTheme.typography.labelSmall,
-                  modifier =
-                    Modifier
-                      .background(
-                        MaterialTheme.colorScheme.surfaceContainerHigh,
-                        AppShapeScale.small,
-                      ).padding(horizontal = 8.dp, vertical = 4.dp),
-                  color = MaterialTheme.colorScheme.onSurface,
-                )
+            val listMetaText =
+              buildList {
+                if (file.size > 0) add(formatCardFileSize(file.size))
+                if (file.lastModified > 0) add(formatCardDate(file.lastModified))
+              }.joinToString(" / ")
+            if (extLabel != null || listMetaText.isNotEmpty()) {
+              Spacer(modifier = Modifier.height(3.dp))
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+              ) {
+                if (extLabel != null) {
+                  Text(
+                    extLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                  )
+                }
+                if (listMetaText.isNotEmpty()) {
+                  Text(
+                    listMetaText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
               }
             }
           }

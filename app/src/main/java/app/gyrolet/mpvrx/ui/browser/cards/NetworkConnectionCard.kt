@@ -64,6 +64,8 @@ fun NetworkConnectionCard(
     }
 
   Surface(
+    onClick = { onBrowse(connection) },
+    enabled = !isConnecting,
     modifier = modifier.fillMaxWidth(),
     shape = MaterialTheme.shapes.large,
     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -175,7 +177,7 @@ fun NetworkConnectionCard(
             },
         )
         FilledTonalButton(
-          onClick = { if (isConnected) onBrowse(connection) else onConnect(connection) },
+          onClick = { onBrowse(connection) },
           enabled = !isConnecting,
         ) {
           if (isConnecting) {

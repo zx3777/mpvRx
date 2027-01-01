@@ -19,15 +19,67 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 
 /** Watched videos keep their thumbnail but lose its colour, so unwatched ones stand out. */
 internal val WatchedThumbnailFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+
+/**
+ * Compact pie-chart playback progress indicator shown beside video titles.
+ * 0% renders an empty circular outline, partial progress fills a clockwise pie wedge from
+ * 12 o'clock, and 100% (watched) renders a solid filled circle.
+ */
+@Composable
+internal fun VideoProgressPieIndicator(
+  progress: Float,
+  modifier: Modifier = Modifier,
+  size: Dp = 20.dp,
+  activeColor: Color = MaterialTheme.colorScheme.primary,
+  inactiveColor: Color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+) {
+  val clamped = progress.coerceIn(0f, 1f)
+  Canvas(modifier = modifier.size(size)) {
+    val strokeWidth = 1.5.dp.toPx()
+    val radius = (this.size.minDimension - strokeWidth) / 2f
+    if (radius <= 0f) return@Canvas
+    val ringColor = if (clamped > 0f) activeColor else inactiveColor
+    drawCircle(
+      color = ringColor,
+      radius = radius,
+      style = Stroke(width = strokeWidth),
+    )
+    if (clamped >= 0.999f) {
+      drawCircle(
+        color = activeColor,
+        radius = radius,
+      )
+    } else if (clamped > 0f) {
+      val inset = strokeWidth / 2f
+      val diameter = this.size.minDimension - strokeWidth
+      drawArc(
+        color = activeColor,
+        startAngle = -90f,
+        sweepAngle = 360f * clamped,
+        useCenter = true,
+        topLeft = Offset(inset, inset),
+        size = Size(diameter, diameter),
+      )
+    }
+  }
+}
 
 private const val REVEAL_MILLIS = 420
 private val RevealBlur = 12.dp

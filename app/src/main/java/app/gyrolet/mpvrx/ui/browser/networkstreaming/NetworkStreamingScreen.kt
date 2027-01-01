@@ -468,15 +468,36 @@ object NetworkStreamingScreen : BottomOverlayAwareScreen {
             NetworkTab.LOCAL_NETWORK -> {
               LocalNetworkContent(
                 connections = filteredConnections,
-                bookmarks = filteredFolderBookmarks,
                 connectionStatuses = connectionStatuses,
+                searchQuery = searchQuery,
+                onAddConnection = { showAddSheet = true },
+                onConnect = { viewModel.connect(it) },
+                onDisconnect = { viewModel.disconnect(it) },
+                onEdit = { editingConnection = it },
+                onDelete = { viewModel.deleteConnection(it) },
+                onBrowse = { conn, _ ->
+                  backstack.navigateTo(
+                    NetworkBrowserScreen(
+                      connectionId = conn.id,
+                      connectionName = conn.name,
+                      currentPath = "/",
+                    ),
+                  )
+                },
+                onAutoConnectChange = { conn, autoConnect ->
+                  viewModel.updateConnection(conn.copy(autoConnect = autoConnect))
+                },
+              )
+            }
+            NetworkTab.MEDIA -> {
+              MediaContent(
+                mediaGroups = filteredMediaGroups,
                 recentLinks = filteredRecentLinks,
                 searchQuery = searchQuery,
                 onClearSearch = {
                   searchQuery = ""
                   isSearching = false
                 },
-                onAddConnection = { showAddSheet = true },
                 isPreparingLink =
                   showYtdlpInstallPrompt ||
                     showYtdlpInstallProgress ||
@@ -524,41 +545,6 @@ object NetworkStreamingScreen : BottomOverlayAwareScreen {
                   }
                 },
                 onDeleteRecent = viewModel::deleteStreamEntry,
-                onConnect = { viewModel.connect(it) },
-                onDisconnect = { viewModel.disconnect(it) },
-                onEdit = { editingConnection = it },
-                onDelete = { viewModel.deleteConnection(it) },
-                onBrowse = { conn, status ->
-                  if (status?.isConnected == true) {
-                    backstack.navigateTo(
-                      NetworkBrowserScreen(
-                        connectionId = conn.id,
-                        connectionName = conn.name,
-                        currentPath = "/",
-                      ),
-                    )
-                  }
-                },
-                onAutoConnectChange = { conn, autoConnect ->
-                  viewModel.updateConnection(conn.copy(autoConnect = autoConnect))
-                },
-                onOpenBookmark = { item ->
-                  backstack.navigateTo(
-                    NetworkBrowserScreen(
-                      connectionId = item.connection.id,
-                      connectionName = item.connection.name,
-                      currentPath = item.bookmark.path,
-                      currentFolderName = item.bookmark.folderName,
-                    ),
-                  )
-                },
-                onManageBookmarks = { backstack.navigateTo(NetworkBookmarksScreen) },
-              )
-            }
-            NetworkTab.MEDIA -> {
-              MediaContent(
-                mediaGroups = filteredMediaGroups,
-                searchQuery = searchQuery,
                 onAddMedia = { showAddMediaDialog = true },
                 onPlayMedia = { entry ->
                   val playableSource =
@@ -781,35 +767,19 @@ private fun AddMediaDialog(
 @Composable
 private fun LocalNetworkContent(
   connections: List<NetworkConnection>,
-  bookmarks: List<ResolvedNetworkFolderBookmark>,
   connectionStatuses: Map<Long, ConnectionStatus>,
-  recentLinks: List<NetworkStreamEntryEntity>,
   searchQuery: String,
-  onClearSearch: () -> Unit,
   onAddConnection: () -> Unit,
-  isPreparingLink: Boolean,
-  onPlayLink: (String) -> Boolean,
-  onPlayRecent: (NetworkStreamEntryEntity) -> Unit,
-  onSaveToMedia: (NetworkStreamEntryEntity) -> Unit,
-  onDeleteRecent: (String) -> Unit,
   onConnect: (NetworkConnection) -> Unit,
   onDisconnect: (NetworkConnection) -> Unit,
   onEdit: (NetworkConnection) -> Unit,
   onDelete: (NetworkConnection) -> Unit,
   onBrowse: (NetworkConnection, ConnectionStatus?) -> Unit,
   onAutoConnectChange: (NetworkConnection, Boolean) -> Unit,
-  onOpenBookmark: (ResolvedNetworkFolderBookmark) -> Unit,
-  onManageBookmarks: () -> Unit,
 ) {
   val navBarHeight = app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight.current
   val listState = rememberLazyListState()
-  val scope = rememberCoroutineScope()
-  var linkUrl by rememberSaveable { mutableStateOf("") }
-  var showAllRecent by rememberSaveable { mutableStateOf(false) }
   val searching = searchQuery.isNotBlank()
-  val streamLinkLast =
-    app.gyrolet.mpvrx.utils.device.DeviceFormFactor
-      .isTelevision(LocalContext.current) && (connections.isNotEmpty() || bookmarks.isNotEmpty())
 
   Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     LazyColumn(
@@ -818,25 +788,11 @@ private fun LocalNetworkContent(
       contentPadding = PaddingValues(start = 16.dp, top = 20.dp, end = 16.dp, bottom = navBarHeight + 24.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      val streamLinkItem: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
-        item(key = "stream_link") {
-          StreamLinkSection(
-            linkUrl = linkUrl,
-            onLinkChanged = { linkUrl = it },
-            isPreparing = isPreparingLink,
-            onPlayLink = onPlayLink,
-          )
-        }
-      }
-      if (!searching && !streamLinkLast) streamLinkItem()
-
       if (!searching || connections.isNotEmpty()) {
         item(key = "connections_header") {
           NetworkSectionHeader(
             title = stringResource(R.string.network_saved_servers),
-            action = {
-              if (!streamLinkLast) NetworkAddButton(R.string.ui_add_connection, onAddConnection)
-            },
+            action = { NetworkAddButton(R.string.ui_add_connection, onAddConnection) },
           )
         }
       }
@@ -865,51 +821,7 @@ private fun LocalNetworkContent(
           error = status?.error,
         )
       }
-      if (!searching && streamLinkLast) {
-        item(key = "add_connection") { NetworkAddButton(R.string.ui_add_connection, onAddConnection) }
-      }
-
-      if (bookmarks.isNotEmpty()) {
-        item(key = "folder_bookmarks") {
-          NetworkBookmarkSection(bookmarks, onOpen = onOpenBookmark, onManage = onManageBookmarks)
-        }
-      }
-
-      if (!searching && streamLinkLast) streamLinkItem()
-
-      if (recentLinks.isNotEmpty()) {
-        item(key = "recent_header") {
-          NetworkSectionHeader(
-            title = stringResource(R.string.network_recent_streams),
-            action = {
-              if (!searching && recentLinks.size > 3) {
-                TextButton(onClick = { showAllRecent = !showAllRecent }) {
-                  Text(stringResource(if (showAllRecent) R.string.network_show_fewer else R.string.network_show_all))
-                }
-              }
-            },
-          )
-        }
-        val visibleLinks = if (showAllRecent || searching) recentLinks else recentLinks.take(3)
-        items(visibleLinks, key = { it.stableKey }, contentType = { "recent_link" }) { entry ->
-          RecentStreamRow(
-            entry = entry,
-            onPlay = { onPlayRecent(entry) },
-            onUseLink = {
-              linkUrl = entry.canonicalSourceUri
-              if (searching) onClearSearch()
-              val linkItemIndex = if (streamLinkLast && !searching) {
-                2 + connections.size + if (bookmarks.isNotEmpty()) 1 else 0
-              } else {
-                0
-              }
-              scope.launch { listState.animateScrollToItem(linkItemIndex) }
-            },
-            onDownload = { onSaveToMedia(entry) },
-            onRemove = { onDeleteRecent(entry.stableKey) },
-          )
-        }
-      } else if (searching && bookmarks.isEmpty() && connections.isEmpty()) {
+      if (searching && connections.isEmpty()) {
         item(key = "no_results") {
           EmptyStateCard(
             icon = Icons.RoundedFilled.Search,
@@ -958,7 +870,14 @@ private fun SyncPlayContent() {
 @Composable
 private fun MediaContent(
   mediaGroups: List<MediaStreamGroup>,
+  recentLinks: List<NetworkStreamEntryEntity>,
   searchQuery: String,
+  onClearSearch: () -> Unit,
+  isPreparingLink: Boolean,
+  onPlayLink: (String) -> Boolean,
+  onPlayRecent: (NetworkStreamEntryEntity) -> Unit,
+  onSaveToMedia: (NetworkStreamEntryEntity) -> Unit,
+  onDeleteRecent: (String) -> Unit,
   onAddMedia: () -> Unit,
   onPlayMedia: (NetworkStreamEntryEntity) -> Unit,
   onDeleteMediaFile: (String) -> Unit,
@@ -971,6 +890,11 @@ private fun MediaContent(
     }
 
   var selectedDetailGroup by remember { mutableStateOf<MediaStreamGroup?>(null) }
+  val listState = rememberLazyListState()
+  val scope = rememberCoroutineScope()
+  var linkUrl by rememberSaveable { mutableStateOf("") }
+  var showAllRecent by rememberSaveable { mutableStateOf(false) }
+  val searching = searchQuery.isNotBlank()
   val navBarHeight = app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight.current
   val bottomOverlayClearance = navBarHeight
 
@@ -1002,49 +926,81 @@ private fun MediaContent(
   }
 
   Box(modifier = Modifier.fillMaxSize()) {
-    if (mediaGroups.isEmpty()) {
-      LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding =
-          PaddingValues(
-            start = 16.dp,
-            top = 16.dp,
-            end = 16.dp,
-            bottom = bottomOverlayClearance + 16.dp,
-          ),
-      ) {
-        item {
+    LazyColumn(
+      state = listState,
+      modifier = Modifier.fillMaxSize(),
+      contentPadding = PaddingValues(top = 16.dp, bottom = bottomOverlayClearance + 24.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      if (!searching) {
+        item(key = "stream_link") {
+          Box(Modifier.padding(horizontal = 16.dp)) {
+            StreamLinkSection(
+              linkUrl = linkUrl,
+              onLinkChanged = { linkUrl = it },
+              isPreparing = isPreparingLink,
+              onPlayLink = onPlayLink,
+            )
+          }
+        }
+      }
+      if (recentLinks.isNotEmpty()) {
+        item(key = "recent_header") {
+          Box(Modifier.padding(horizontal = 16.dp)) {
+            NetworkSectionHeader(
+              title = stringResource(R.string.network_recent_streams),
+              action = {
+                if (!searching && recentLinks.size > 3) {
+                  TextButton(onClick = { showAllRecent = !showAllRecent }) {
+                    Text(stringResource(if (showAllRecent) R.string.network_show_fewer else R.string.network_show_all))
+                  }
+                }
+              },
+            )
+          }
+        }
+        val visibleLinks = if (showAllRecent || searching) recentLinks else recentLinks.take(3)
+        items(visibleLinks, key = { it.stableKey }, contentType = { "recent_link" }) { entry ->
+          Box(Modifier.padding(horizontal = 16.dp)) {
+            RecentStreamRow(
+              entry = entry,
+              onPlay = { onPlayRecent(entry) },
+              onUseLink = {
+                linkUrl = entry.canonicalSourceUri
+                if (searching) onClearSearch()
+                scope.launch { listState.animateScrollToItem(0) }
+              },
+              onDownload = { onSaveToMedia(entry) },
+              onRemove = { onDeleteRecent(entry.stableKey) },
+            )
+          }
+        }
+      }
+      item(key = "saved_media_header") {
+        Box(Modifier.padding(horizontal = 16.dp)) {
           NetworkSectionHeader(
             title = stringResource(R.string.network_saved_media),
             action = { NetworkAddButton(R.string.network_add_media, onAddMedia) },
           )
         }
-        item {
-          EmptyStateCard(
-            icon = Icons.RoundedFilled.Movie,
-            title = stringResource(
-              if (searchQuery.isBlank()) R.string.ui_no_saved_media_title else R.string.ui_no_results_found,
-            ),
-            subtitle =
-              if (searchQuery.isBlank()) stringResource(R.string.ui_no_saved_media_description) else
-                stringResource(R.string.ui_no_items_match, searchQuery),
-          )
-        }
       }
-    } else {
-      LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = bottomOverlayClearance + 24.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-      ) {
-        item(key = "saved_media_header") {
-          Box(Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp)) {
-            NetworkSectionHeader(
-              title = stringResource(R.string.network_saved_media),
-              action = { NetworkAddButton(R.string.network_add_media, onAddMedia) },
-            )
+      if (mediaGroups.isEmpty()) {
+        if (!searching || recentLinks.isEmpty()) {
+          item(key = "saved_media_empty") {
+            Box(Modifier.padding(horizontal = 16.dp)) {
+              EmptyStateCard(
+                icon = Icons.RoundedFilled.Movie,
+                title = stringResource(
+                  if (searchQuery.isBlank()) R.string.ui_no_saved_media_title else R.string.ui_no_results_found,
+                ),
+                subtitle =
+                  if (searchQuery.isBlank()) stringResource(R.string.ui_no_saved_media_description) else
+                    stringResource(R.string.ui_no_items_match, searchQuery),
+              )
+            }
           }
         }
+      } else {
         // Featured carousel.
         if (heroGroups.isNotEmpty() && searchQuery.isBlank()) {
           item {
@@ -1116,19 +1072,17 @@ private fun MediaContent(
         }
 
         // 4. Saved Links Posters
-        if (mediaGroups.isNotEmpty()) {
-          item {
-            androidx.compose.foundation.lazy.LazyRow(
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
-              contentPadding = PaddingValues(horizontal = 16.dp),
-            ) {
-              items(mediaGroups, key = { it.id }) { group ->
-                TorrentPosterCard(
-                  group = group,
-                  onClick = { selectedDetailGroup = group },
-                  onLongClick = { selectedDetailGroup = group },
-                )
-              }
+        item {
+          androidx.compose.foundation.lazy.LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+          ) {
+            items(mediaGroups, key = { it.id }) { group ->
+              TorrentPosterCard(
+                group = group,
+                onClick = { selectedDetailGroup = group },
+                onLongClick = { selectedDetailGroup = group },
+              )
             }
           }
         }

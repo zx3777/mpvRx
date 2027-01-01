@@ -138,8 +138,19 @@ data class NetworkBrowserScreen(
 
     val isPickerMode = targetPlaylistId != null
 
-    val networkSortType by browserPreferences.networkSortType.collectAsState()
-    val networkSortOrder by browserPreferences.networkSortOrder.collectAsState()
+    val defaultNetworkSortType by browserPreferences.networkSortType.collectAsState()
+    val defaultNetworkSortOrder by browserPreferences.networkSortOrder.collectAsState()
+    val folderSortOverrides by browserPreferences.networkFolderSortOverrides.collectAsState()
+    val (networkSortType, networkSortOrder) =
+      remember(folderSortOverrides, connectionId, currentPath, defaultNetworkSortType, defaultNetworkSortOrder) {
+        browserPreferences.resolveNetworkFolderSort(
+          overrides = folderSortOverrides,
+          connectionId = connectionId,
+          path = currentPath,
+          fallbackType = defaultNetworkSortType,
+          fallbackOrder = defaultNetworkSortOrder,
+        )
+      }
     val networkLayoutMode by browserPreferences.networkLayoutMode.collectAsState()
     val manualGridColumnsEnabled by browserPreferences.manualGridColumnsEnabled.collectAsState()
     val videoGridColumnsPortrait by browserPreferences.videoGridColumnsPortrait.collectAsState()
@@ -484,6 +495,14 @@ data class NetworkBrowserScreen(
         isOpen = sortDialogOpen.value,
         onDismiss = { sortDialogOpen.value = false },
         showSortOptions = !orderedDlnaFolder,
+        sortType = networkSortType,
+        sortOrder = networkSortOrder,
+        onSortTypeChange = { newType ->
+          browserPreferences.setNetworkFolderSort(connectionId, currentPath, newType, networkSortOrder)
+        },
+        onSortOrderChange = { newOrder ->
+          browserPreferences.setNetworkFolderSort(connectionId, currentPath, networkSortType, newOrder)
+        },
       )
     }
   }

@@ -294,9 +294,11 @@ class NetworkBrowserViewModel(
       if (orderedContainer) {
         playable
       } else {
+        val (folderSortType, folderSortOrder) =
+          browserPreferences.getNetworkFolderSort(connectionId, currentPath)
         playable.sortedForNetworkBrowser(
-          sortType = browserPreferences.networkSortType.get(),
-          sortOrder = browserPreferences.networkSortOrder.get(),
+          sortType = folderSortType,
+          sortOrder = folderSortOrder,
         )
       }
 

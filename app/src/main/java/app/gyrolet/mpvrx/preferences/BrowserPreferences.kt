@@ -145,10 +145,54 @@ class BrowserPreferences(
   val audiobookSortOrder = preferenceStore.getEnum("audiobook_sort_order", SortOrder.Ascending)
   val audiobookLayoutMode = preferenceStore.getEnum("audiobook_layout_mode", MediaLayoutMode.LIST)
 
-  // Network sorting preferences
+  // Network sorting preferences (global defaults + per-folder overrides)
   val networkSortType = preferenceStore.getEnum("network_sort_type", NetworkSortType.Title)
   val networkSortOrder = preferenceStore.getEnum("network_sort_order", SortOrder.Ascending)
+  val networkFolderSortOverrides = preferenceStore.getStringSet("network_folder_sort_overrides", emptySet())
   val networkLayoutMode = preferenceStore.getEnum("network_layout_mode", MediaLayoutMode.LIST)
+
+  fun networkFolderSortKey(connectionId: Long, path: String): String {
+    val normalized = app.gyrolet.mpvrx.domain.network.NetworkPath.from(path).value
+    return "$connectionId:$normalized"
+  }
+
+  fun resolveNetworkFolderSort(
+    overrides: Set<String>,
+    connectionId: Long,
+    path: String,
+    fallbackType: NetworkSortType = networkSortType.get(),
+    fallbackOrder: SortOrder = networkSortOrder.get(),
+  ): Pair<NetworkSortType, SortOrder> {
+    val prefix = "${networkFolderSortKey(connectionId, path)}|"
+    val entry = overrides.firstOrNull { it.startsWith(prefix) } ?: return fallbackType to fallbackOrder
+    val parts = entry.removePrefix(prefix).split("|")
+    val type = parts.getOrNull(0)?.let { name -> NetworkSortType.entries.firstOrNull { it.name == name } } ?: fallbackType
+    val order = parts.getOrNull(1)?.let { name -> SortOrder.entries.firstOrNull { it.name == name } } ?: fallbackOrder
+    return type to order
+  }
+
+  fun getNetworkFolderSort(connectionId: Long, path: String): Pair<NetworkSortType, SortOrder> =
+    resolveNetworkFolderSort(
+      overrides = networkFolderSortOverrides.get(),
+      connectionId = connectionId,
+      path = path,
+    )
+
+  fun setNetworkFolderSort(
+    connectionId: Long,
+    path: String,
+    sortType: NetworkSortType,
+    sortOrder: SortOrder,
+  ) {
+    val prefix = "${networkFolderSortKey(connectionId, path)}|"
+    val updated =
+      networkFolderSortOverrides
+        .get()
+        .filterNot { it.startsWith(prefix) }
+        .toMutableSet()
+    updated.add("$prefix${sortType.name}|${sortOrder.name}")
+    networkFolderSortOverrides.set(updated)
+  }
   // A local Room row ID, not a portable setting or credential.
   val jellyfinLastServerId = preferenceStore.getLong(JELLYFIN_LAST_SERVER_ID_KEY, 0L)
   val jellyfinLayoutMode = preferenceStore.getEnum("jellyfin_layout_mode", MediaLayoutMode.GRID)

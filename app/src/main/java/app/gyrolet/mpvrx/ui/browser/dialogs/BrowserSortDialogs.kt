@@ -1611,11 +1611,17 @@ fun NetworkSortDialog(
   isOpen: Boolean,
   onDismiss: () -> Unit,
   showSortOptions: Boolean = true,
+  sortType: NetworkSortType? = null,
+  sortOrder: SortOrder? = null,
+  onSortTypeChange: ((NetworkSortType) -> Unit)? = null,
+  onSortOrderChange: ((SortOrder) -> Unit)? = null,
 ) {
   val browserPreferences = koinInject<BrowserPreferences>()
   val appearancePreferences = koinInject<AppearancePreferences>()
-  val networkSortType by browserPreferences.networkSortType.collectAsState()
-  val networkSortOrder by browserPreferences.networkSortOrder.collectAsState()
+  val defaultNetworkSortType by browserPreferences.networkSortType.collectAsState()
+  val defaultNetworkSortOrder by browserPreferences.networkSortOrder.collectAsState()
+  val networkSortType = sortType ?: defaultNetworkSortType
+  val networkSortOrder = sortOrder ?: defaultNetworkSortOrder
   val networkLayoutMode by browserPreferences.networkLayoutMode.collectAsState()
   val showVideoThumbnails by browserPreferences.showVideoThumbnails.collectAsState()
   val showNetworkThumbnails by appearancePreferences.showNetworkThumbnails.collectAsState()
@@ -1674,14 +1680,21 @@ fun NetworkSortDialog(
     sortType = networkSortType.displayName,
     onSortTypeChange = { typeName ->
       NetworkSortType.entries.find { it.displayName == typeName }?.let {
-        browserPreferences.networkSortType.set(it)
+        if (onSortTypeChange != null) {
+          onSortTypeChange(it)
+        } else {
+          browserPreferences.networkSortType.set(it)
+        }
       }
     },
     sortOrderAsc = networkSortOrder.isAscending,
     onSortOrderChange = { isAsc ->
-      browserPreferences.networkSortOrder.set(
-        if (isAsc) SortOrder.Ascending else SortOrder.Descending,
-      )
+      val nextOrder = if (isAsc) SortOrder.Ascending else SortOrder.Descending
+      if (onSortOrderChange != null) {
+        onSortOrderChange(nextOrder)
+      } else {
+        browserPreferences.networkSortOrder.set(nextOrder)
+      }
     },
     types =
       listOf(

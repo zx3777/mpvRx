@@ -28,14 +28,14 @@ import java.time.format.DateTimeFormatter
 internal fun formatCardFileSize(bytes: Long): String =
   when {
     bytes < 1024 -> "$bytes B"
-    bytes < 1024 * 1024 -> "${bytes / 1024} KB"
-    bytes < 1024 * 1024 * 1024 -> "${bytes / (1024 * 1024)} MB"
-    else -> String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes < 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+    bytes < 1024 * 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    else -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
   }
 
 /** Hoisted: a card formats a date on every recomposition, and building a formatter per row is waste. */
 private val CARD_DATE_FORMATTER: DateTimeFormatter =
-  DateTimeFormatter.ofPattern("MMM dd").withZone(ZoneId.systemDefault())
+  DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss").withZone(ZoneId.systemDefault())
 
 /** [timestamp] is milliseconds since the epoch, as carried by `NetworkFile.lastModified`. */
 internal fun formatCardDate(timestamp: Long): String = CARD_DATE_FORMATTER.format(Instant.ofEpochMilli(timestamp))

@@ -64,24 +64,34 @@ data class VideoWithPlaybackInfo(
 
 // Match PlayerActivity: MediaStore items with a real path use local identity; SAF documents
 // retain their URI identity. Legacy alternatives remain readable after earlier queue launches.
-internal fun videoPlaybackIdentifiers(video: Video): Set<String> =
-  if (app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY &&
-    video.uri.scheme == "content" &&
-    (video.uri.authority != android.provider.MediaStore.AUTHORITY || !video.path.startsWith('/'))
-  ) {
-    linkedSetOf(
-      PlaybackIdentity.forUri(video.uri.toString()),
-      PlaybackIdentity.forUri(video.path),
-      PlaybackIdentity.forLocalPath(video.path),
-    )
-  } else {
-    linkedSetOf(
-      PlaybackIdentity.forLocalPath(video.path),
-      PlaybackIdentity.forUri(video.uri.toString()),
-      PlaybackIdentity.forUri(video.path),
-      PlaybackIdentity.forUri("file://${video.path}"),
-    )
+internal fun videoPlaybackIdentifiers(video: Video): Set<String> {
+  val networkId =
+    app.gyrolet.mpvrx.domain.network.NetworkPlaybackUri
+      .parse(video.path)
+      ?.let { PlaybackIdentity.forNetwork(it.connectionId, it.path.value) }
+  val ids =
+    if (app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY &&
+      video.uri.scheme == "content" &&
+      (video.uri.authority != android.provider.MediaStore.AUTHORITY || !video.path.startsWith('/'))
+    ) {
+      linkedSetOf(
+        PlaybackIdentity.forUri(video.uri.toString()),
+        PlaybackIdentity.forUri(video.path),
+        PlaybackIdentity.forLocalPath(video.path),
+      )
+    } else {
+      linkedSetOf(
+        PlaybackIdentity.forLocalPath(video.path),
+        PlaybackIdentity.forUri(video.uri.toString()),
+        PlaybackIdentity.forUri(video.path),
+        PlaybackIdentity.forUri("file://${video.path}"),
+      )
+    }
+  if (networkId != null) {
+    return linkedSetOf(networkId).apply { addAll(ids) }
   }
+  return ids
+}
 
 internal fun buildVideoWithPlaybackInfo(
   video: Video,

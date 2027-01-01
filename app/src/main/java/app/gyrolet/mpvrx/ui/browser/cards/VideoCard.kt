@@ -242,6 +242,7 @@ fun VideoCard(
   // Screens hoist this once and pass it down; collecting per card would register a dozen
   // preference observers for every visible item in a grid.
   val thumbnailCacheRevision by koinInject<ThumbnailRepository>().cacheRevision.collectAsState()
+  val showNetworkThumbnails by koinInject<AppearancePreferences>().showNetworkThumbnails.collectAsState()
   val resolvedUiConfig = uiConfig ?: rememberVideoCardUiConfig()
   val maxLines = if (resolvedUiConfig.unlimitedNameLines) Int.MAX_VALUE else 2
 
@@ -324,14 +325,9 @@ fun VideoCard(
 
   val selectionContainerColor = animatedSelectionColor(isSelected)
   val showSelectionBadge = isSelected || selectionContainerColor.alpha > 0.001f
-  val thumbnailColorFilter =
-    if (isWatched &&
-      resolvedUiConfig.grayscaleWatchedThumbnails
-    ) {
-      WatchedThumbnailFilter
-    } else {
-      null
-    }
+  // Keep watched thumbnails in full color; progress is shown via the pie indicator beside the title.
+  val thumbnailColorFilter: androidx.compose.ui.graphics.ColorFilter? = null
+  val pieProgress = if (isWatched) 1f else (progressPercentage ?: 0f).coerceIn(0f, 1f)
 
   // Hold the last displayed thumbnail for this file across grid/list size changes.
   // Repository memory remains the source of truth for new requests.
@@ -429,6 +425,7 @@ fun VideoCard(
               resolvedThumbHeightPx,
               thumbnailGenerator,
               thumbnailCacheRevision,
+              showNetworkThumbnails,
             ) {
               Any()
             }
@@ -546,24 +543,16 @@ fun VideoCard(
 
             if (
               !showSelectionBadge &&
-              (isWatched || (showCodecSupportIndicator && !video.isAudio && video.videoCodec.isNotBlank()))
+              showCodecSupportIndicator &&
+              !video.isAudio &&
+              video.videoCodec.isNotBlank()
             ) {
               Row(
                 modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                if (isWatched) {
-                  Icon(
-                    imageVector = Icons.RoundedFilled.Check,
-                    contentDescription = stringResource(R.string.video_label_watched),
-                    modifier = Modifier.size(24.dp),
-                    tint = Color.White,
-                  )
-                }
-                if (showCodecSupportIndicator && !video.isAudio && video.videoCodec.isNotBlank()) {
-                  CodecSupportIndicator(video = video, compact = true)
-                }
+                CodecSupportIndicator(video = video, compact = true)
               }
             }
 
@@ -604,38 +593,21 @@ fun VideoCard(
               }
             }
 
-            // Progress bar
-            if (progressPercentage != null && showProgressBar) {
-              Box(
-                modifier =
-                  Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(4.dp),
-              ) {
-                Box(modifier = Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.6f)))
-                Box(
-                  modifier =
-                    Modifier
-                      .fillMaxHeight()
-                      .fillMaxWidth(progressPercentage)
-                      .background(MaterialTheme.colorScheme.primary),
-                )
-              }
-            }
+            // Playback progress is rendered as a pie indicator beside the title.
           }
 
           Spacer(modifier = Modifier.height(4.dp))
 
           // Title below thumbnail
+          val showGridPie = !video.isAudio && showProgressBar
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = if (centerGridTitles) Arrangement.Center else Arrangement.Start,
+            horizontalArrangement = if (centerGridTitles && !showGridPie && titleAction == null) Arrangement.Center else Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Text(
               text = displayName,
-              modifier = if (titleAction != null) Modifier.weight(1f) else Modifier,
+              modifier = if (titleAction != null || showGridPie) Modifier.weight(1f) else Modifier,
               style =
                 MaterialTheme.typography.titleMedium.let { baseStyle ->
                   if (isRecentlyPlayed) baseStyle.copy(fontStyle = FontStyle.Italic) else baseStyle
@@ -643,15 +615,17 @@ fun VideoCard(
               color =
                 if (isRecentlyPlayed) {
                   MaterialTheme.colorScheme.tertiary
-                } else if (isWatched) {
-                  MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 } else {
                   MaterialTheme.colorScheme.onSurface
                 },
               maxLines = maxLines,
               overflow = TextOverflow.Ellipsis,
-              textAlign = if (centerGridTitles) TextAlign.Center else TextAlign.Start,
+              textAlign = if (centerGridTitles && !showGridPie && titleAction == null) TextAlign.Center else TextAlign.Start,
             )
+            if (showGridPie) {
+              Spacer(modifier = Modifier.width(6.dp))
+              VideoProgressPieIndicator(progress = pieProgress, size = 18.dp)
+            }
             titleAction?.invoke()
           }
           if (!sourceSubtitle.isNullOrBlank()) {
@@ -772,6 +746,7 @@ fun VideoCard(
               thumbHeightPx,
               thumbnailGenerator,
               thumbnailCacheRevision,
+              showNetworkThumbnails,
             ) {
               Any()
             }
@@ -886,14 +861,7 @@ fun VideoCard(
 
             SelectionIndicator(isSelected, Modifier.align(Alignment.TopEnd).padding(6.dp))
 
-            if (isWatched && !showSelectionBadge) {
-              Icon(
-                imageVector = Icons.RoundedFilled.Check,
-                contentDescription = stringResource(R.string.video_label_watched),
-                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp),
-                tint = Color.White,
-              )
-            }
+            // Playback progress is rendered as a pie indicator beside the title.
 
             // Duration timestamp overlay at bottom-right of the thumbnail (video only in list view)
             if (hasDuration && !video.isAudio) {
@@ -913,32 +881,7 @@ fun VideoCard(
               }
             }
 
-            // Progress bar at bottom of thumbnail
-            if (progressPercentage != null && showProgressBar) {
-              Box(
-                modifier =
-                  Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(4.dp),
-              ) {
-                // Background (unwatched portion)
-                Box(
-                  modifier =
-                    Modifier
-                      .matchParentSize()
-                      .background(Color.Black.copy(alpha = 0.6f)),
-                )
-                // Progress (watched portion)
-                Box(
-                  modifier =
-                    Modifier
-                      .fillMaxHeight()
-                      .fillMaxWidth(progressPercentage)
-                      .background(MaterialTheme.colorScheme.primary),
-                )
-              }
-            }
+            // Playback progress is rendered as a pie indicator beside the title.
           }
           Spacer(modifier = Modifier.width(12.dp))
           Column(
@@ -962,14 +905,16 @@ fun VideoCard(
                 color =
                   if (isRecentlyPlayed) {
                     MaterialTheme.colorScheme.tertiary
-                  } else if (isWatched) {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                   } else {
                     MaterialTheme.colorScheme.onSurface
                   },
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
               )
+              if (!video.isAudio && showProgressBar) {
+                Spacer(modifier = Modifier.width(8.dp))
+                VideoProgressPieIndicator(progress = pieProgress, size = 20.dp)
+              }
               titleAction?.invoke()
             }
             if (!sourceSubtitle.isNullOrBlank()) {

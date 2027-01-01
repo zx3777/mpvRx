@@ -1271,8 +1271,7 @@ private fun RecentVideoCard(
         bitmap.asImageBitmap(),
         contentDescription = null,
         contentScale = ContentScale.Crop,
-        // Same look as the Recently Played screen: watched items lose their colour.
-        colorFilter = if (isWatched && grayscaleWatched) WatchedThumbnailFilter else null,
+        colorFilter = null,
         modifier = Modifier.fillMaxSize(),
       )
     } else {
@@ -1310,14 +1309,7 @@ private fun RecentVideoCard(
       FrameBadge(video.durationFormatted, Modifier.align(Alignment.BottomEnd))
     }
 
-    if (isWatched) {
-      Icon(
-        imageVector = Icons.RoundedFilled.Check,
-        contentDescription = stringResource(R.string.video_label_watched),
-        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp),
-        tint = Color.White,
-      )
-    }
+    // Watched state no longer greys out or places a checkmark on thumbnails.
 
     if (progress != null && progress > 0f) {
       LinearProgressIndicator(

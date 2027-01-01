@@ -549,6 +549,7 @@ class MediaPlaybackService :
   // Only touched from the libmpv event thread.
   private var positionJumpPublishJob: Job? = null
   private var favoriteActionJob: Job? = null
+  private var artworkJob: Job? = null
 
   @Volatile private var mpvAccessReleased = false
 
@@ -1303,8 +1304,18 @@ class MediaPlaybackService :
     val identifier = intent.getStringExtra("media_identifier")?.takeIf { it.isNotBlank() } ?: return
     val current = PlaybackSession.state.value.currentItem ?: return
     if (identifier != current.stableId) return
+    val incomingUri = intent.getStringExtra("media_uri")?.takeIf { it.isNotBlank() }
+    val itemChanged =
+      (mediaIdentifier.isNotBlank() && mediaIdentifier != identifier) ||
+        (incomingUri != null && mediaUri.isNotBlank() && mediaUri != incomingUri)
     mediaIdentifier = identifier
-    intent.getStringExtra("media_uri")?.takeIf { it.isNotBlank() }?.let { mediaUri = it }
+    incomingUri?.let { mediaUri = it }
+    if (itemChanged) {
+      artworkJob?.cancel()
+      activeArtworkUri = current.artworkUri
+      replaceOwnedThumbnail(null)
+      loadSessionArtwork(current)
+    }
     intent.getStringExtra("media_title")?.takeIf { it.isNotBlank() }?.let {
       mediaTitle = FileTypeUtils.stripExtension(it)
     }
@@ -1430,9 +1441,20 @@ class MediaPlaybackService :
         PlaybackSession.state.value.currentItem
           ?.stableId
       if (resolvedIdentifier != null && currentId != null && resolvedIdentifier != currentId) return@launch
-      // A metadata-only Activity sync must not erase artwork already resolved for this queue item.
-      // Item changes are cleared explicitly in applySessionItem before the next cover is loaded.
-      val artworkChanged = thumbnail?.let(::replaceOwnedThumbnail) ?: false
+      // If the active item itself changed before applySessionItem ran, clear any stale artwork from
+      // the previous video so the notification/MediaSession never displays the previous video's frame.
+      val itemChanged =
+        (resolvedIdentifier != null && mediaIdentifier.isNotBlank() && mediaIdentifier != resolvedIdentifier) ||
+          (uri != null && mediaUri.isNotBlank() && mediaUri != uri)
+      if (itemChanged) {
+        artworkJob?.cancel()
+      }
+      val artworkChanged =
+        when {
+          thumbnail != null -> replaceOwnedThumbnail(thumbnail)
+          itemChanged -> replaceOwnedThumbnail(null)
+          else -> false
+        }
       val metadataChanged =
         mediaTitle != resolvedTitle ||
           mediaArtist != artist ||
@@ -1682,6 +1704,7 @@ class MediaPlaybackService :
         .toFloat()
         .takeIf { it.isFinite() && it > 0f } ?: 1.0f
     if (itemChanged || artworkChanged) {
+      artworkJob?.cancel()
       replaceOwnedThumbnail(null)
     }
     updateMediaSessionMetadata()
@@ -1704,25 +1727,31 @@ class MediaPlaybackService :
   }
 
   private fun loadSessionArtwork(item: PlaybackItem) {
+    artworkJob?.cancel()
     val revision = thumbnailRepository.cacheRevision.value
     val expectedIdentifier = item.stableId
-    serviceScope.launch {
-      val loaded =
-        thumbnailRepository.getArtwork(
-          source = item.originalUri,
-          artworkUri = item.artworkUri,
-          isAudio = resolveNotificationIsAudio(item, usesAudioBackgroundPlayback),
-          widthPx = 480,
-        ) ?: return@launch
-      if (mediaIdentifier != expectedIdentifier || revision != thumbnailRepository.cacheRevision.value) {
-        return@launch
+    val expectedUri = item.originalUri
+    artworkJob =
+      serviceScope.launch {
+        val loaded =
+          thumbnailRepository.getArtwork(
+            source = item.originalUri,
+            artworkUri = item.artworkUri,
+            isAudio = resolveNotificationIsAudio(item, usesAudioBackgroundPlayback),
+            widthPx = 480,
+          ) ?: return@launch
+        if (mediaIdentifier != expectedIdentifier ||
+          (expectedUri.isNotBlank() && mediaUri.isNotBlank() && mediaUri != expectedUri) ||
+          revision != thumbnailRepository.cacheRevision.value
+        ) {
+          return@launch
+        }
+        val changed = replaceOwnedThumbnail(loaded)
+        if (changed) {
+          updateMediaSessionMetadata()
+          updateNotification()
+        }
       }
-      val changed = replaceOwnedThumbnail(loaded)
-      if (changed) {
-        updateMediaSessionMetadata()
-        updateNotification()
-      }
-    }
   }
 
   private fun resolveNotificationIsAudio(

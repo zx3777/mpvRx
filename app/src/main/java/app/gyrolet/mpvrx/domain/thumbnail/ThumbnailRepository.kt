@@ -27,6 +27,8 @@ import app.gyrolet.mpvrx.domain.archive.ZipArchiveMedia
 import app.gyrolet.mpvrx.domain.media.model.Video
 import app.gyrolet.mpvrx.domain.network.NetworkConnection
 import app.gyrolet.mpvrx.domain.network.NetworkImageRepository
+import app.gyrolet.mpvrx.domain.network.NetworkPlaybackUri
+import app.gyrolet.mpvrx.domain.network.NetworkProtocol
 import app.gyrolet.mpvrx.preferences.ThumbnailGenerator
 import app.gyrolet.mpvrx.preferences.ThumbnailMode
 import app.gyrolet.mpvrx.repository.NetworkRepository
@@ -229,7 +231,8 @@ class ThumbnailRepository(
                 networkGenerationSemaphore.withPermit {
                   getOrCreateNetworkVideoThumbnail(video, widthPx, heightPx)
                 }
-              isNetworkUrl(video.path) -> null
+              isNetworkUrl(video.path) ->
+                getOrCreateNonHttpNetworkVideoThumbnail(video, widthPx, heightPx)
               else ->
                 workLimits.generation.withPermit {
                   generateLocalThumbnail(video, widthPx, heightPx, generator, artworkTier)
@@ -1136,8 +1139,12 @@ class ThumbnailRepository(
       path.startsWith("rtmp://", ignoreCase = true) ||
       path.startsWith("rtsp://", ignoreCase = true) ||
       path.startsWith("ftp://", ignoreCase = true) ||
+      path.startsWith("ftps://", ignoreCase = true) ||
       path.startsWith("sftp://", ignoreCase = true) ||
-      path.startsWith("smb://", ignoreCase = true)
+      path.startsWith("smb://", ignoreCase = true) ||
+      path.startsWith("webdav://", ignoreCase = true) ||
+      path.startsWith("webdavs://", ignoreCase = true) ||
+      path.startsWith("${NetworkPlaybackUri.SCHEME}://", ignoreCase = true)
 
   private fun isHttpUrl(path: String): Boolean =
     path.startsWith("http://", ignoreCase = true) ||
@@ -1174,6 +1181,68 @@ class ThumbnailRepository(
       ) ?: generateFastNetworkThumbnail(video.path, widthPx, heightPx) ?: return null
 
     return scaleBitmap(rotated, widthPx, heightPx)
+  }
+
+  private suspend fun getOrCreateNonHttpNetworkVideoThumbnail(
+    video: Video,
+    widthPx: Int,
+    heightPx: Int,
+  ): Bitmap? {
+    if (!appearancePreferences.showNetworkThumbnails.get()) {
+      return null
+    }
+    val fileSize = video.size.takeIf { it > 0L } ?: -1L
+    val mimeType = video.mimeType.takeIf { it.isNotBlank() }
+
+    NetworkPlaybackUri.parse(video.path)?.let { reference ->
+      val connection = networkRepository.getConnectionById(reference.connectionId) ?: return null
+      return getThumbnailForNetworkPath(
+        path = reference.path.value,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        connection = connection,
+        fileSize = fileSize,
+        mimeType = mimeType,
+      )
+    }
+
+    val uri = runCatching { Uri.parse(video.path) }.getOrNull()
+    val scheme = uri?.scheme?.lowercase()
+    val host = uri?.host
+    val protocol =
+      when (scheme) {
+        "smb" -> NetworkProtocol.SMB
+        "ftp", "ftps" -> NetworkProtocol.FTP
+        "sftp" -> NetworkProtocol.SFTP
+        "webdav", "webdavs" -> NetworkProtocol.WEBDAV
+        else -> null
+      }
+    if (protocol != null && !host.isNullOrBlank()) {
+      val matchedConnection =
+        networkRepository
+          .getAllConnectionsIncludingDeleted()
+          .firstOrNull { !it.isDeleted && it.protocol == protocol && it.host.equals(host, ignoreCase = true) }
+      if (matchedConnection != null) {
+        val relativePath = uri.path?.takeIf { it.isNotBlank() } ?: "/"
+        return getThumbnailForNetworkPath(
+          path = relativePath,
+          widthPx = widthPx,
+          heightPx = heightPx,
+          connection = matchedConnection,
+          fileSize = fileSize,
+          mimeType = mimeType,
+        )
+      }
+    }
+
+    return getThumbnailForNetworkPath(
+      path = video.path,
+      widthPx = widthPx,
+      heightPx = heightPx,
+      connection = null,
+      fileSize = fileSize,
+      mimeType = mimeType,
+    )
   }
 
   private fun isNetworkThumbnailAllowed(path: String): Boolean =

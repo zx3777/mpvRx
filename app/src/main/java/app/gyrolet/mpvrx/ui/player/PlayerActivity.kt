@@ -2057,7 +2057,18 @@ open class PlayerActivity :
         },
         isVideoLoaded = { isReady },
         allowAutoEnter = ::allowsAutoEnterPip,
+        onAudioOnly = ::switchFromPipToAudioOnly,
       )
+  }
+
+  private fun switchFromPipToAudioOnly() {
+    backgroundPlaybackOnce = true
+    isBackgroundPlaybackSessionActive = true
+    startBackgroundPlayback(forceAudioOnly = true)
+    mediaPlaybackService?.setPlaylistInfo(isAudio = true)
+    markPlaybackInBackground()
+    isUserFinishing = true
+    finish()
   }
 
   private fun setupCastPlayback() {
@@ -8604,7 +8615,7 @@ open class PlayerActivity :
   }
 
   /** mpv-android's tryStartForegroundService(): the service it starts always posts its card. */
-  private fun startBackgroundPlayback(): Boolean {
+  private fun startBackgroundPlayback(forceAudioOnly: Boolean = false): Boolean {
     val item = PlaybackSession.state.value.currentItem ?: PlaybackSession.queue.value.currentItem
     Log.d(TAG, "Starting background playback for: ${fileName.ifBlank { item?.title.orEmpty() }}")
     // The service only uses these while they describe its current item.
@@ -8616,7 +8627,7 @@ open class PlayerActivity :
           putExtra("media_uri", it.originalUri)
           putExtra("media_identifier", it.stableId)
         }
-        putExtra("audio_background_playback", isAudioBackgroundPlayback())
+        putExtra("audio_background_playback", forceAudioOnly || isAudioBackgroundPlayback())
         putExtra(
           MediaPlaybackService.EXTRA_EXTERNAL_DISPLAY_ACTIVE,
           externalDisplayManager?.isActive == true,
@@ -9230,12 +9241,18 @@ open class PlayerActivity :
                 app.gyrolet.mpvrx.domain.thumbnail.EmbeddedArtworkResolver.decodeArtworkUri(
                   this@PlayerActivity,
                   currentQueueItem?.artworkUri,
-                ) ?: runCatching { PlaybackSession.grabThumbnail(480) }.getOrNull()
+                )
+                  ?: thumbnailRepository.getArtwork(source, isAudio = isCurrentPlaybackAudio(), widthPx = 480)
+                  ?: runCatching { PlaybackSession.grabThumbnail(480) }.getOrNull()
               }
             }
 
           if (!ownsPlaybackSession() || !mpvInitialized || player.isExiting || isFinishing) return@launch
-          if (thumbnailKey != buildBackgroundThumbnailKey()) return@launch
+          if (thumbnailKey != buildBackgroundThumbnailKey() ||
+            notificationIdentifier != currentNotificationMediaIdentifier()
+          ) {
+            return@launch
+          }
 
           lastBackgroundThumbnailKey = thumbnailKey
           lastBackgroundThumbnail = generatedThumbnail
