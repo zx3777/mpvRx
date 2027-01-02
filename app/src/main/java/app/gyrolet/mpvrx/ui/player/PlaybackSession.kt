@@ -232,6 +232,10 @@ object PlaybackSession : MPVLib.EventObserver {
         val generation = fileGeneration ?: return
         val failedAtMs = SystemClock.elapsedRealtime()
         enqueue {
+          // Ignore decoder errors while the Surface is detached (background audio / handoff),
+          // otherwise transient null-Surface drain or skipframe errors poison the foreground
+          // burst counter and force permanent software decoding on return.
+          if (detachedDecoderRestore != null || !_state.value.surfaceAttached || failedAtMs < lastDecoderRestoreAtMs) return@enqueue
           if (decodeFailureGeneration != generation ||
             failedAtMs - lastDecodeFailureAtMs > VIDEO_DECODE_FAILURE_BURST_GAP_MS
           ) {
@@ -564,6 +568,7 @@ object PlaybackSession : MPVLib.EventObserver {
   private var decodeFailureGeneration = 0L
   private var decodeFailureCount = 0
   private var lastDecodeFailureAtMs = 0L
+  private var lastDecoderRestoreAtMs = 0L
   private var decodeFailureRecoveredGeneration = 0L
   private var defaultUserAgent: String? = null
   private var configuredMediaTitle: String? = null
@@ -4981,21 +4986,36 @@ object PlaybackSession : MPVLib.EventObserver {
         skipFrame = MPVLib.getPropertyString("vd-lavc-skipframe") ?: "default",
       )
     detachedDecoderRestore = saved
+    // VP9 inter-frame references break under skipframe=nonkey, flooding the decoder with
+    // "Not all references are available" errors; nonref skips safely without corrupting refs.
+    val detachedSkipFrame = if (isSelectedTrackVp9Locked()) "nonref" else "nonkey"
     return runCatching {
       MPVLib.setPropertyString("hwdec", "no")
-      MPVLib.setPropertyString("vd-lavc-skipframe", "nonkey")
+      MPVLib.setPropertyString("vd-lavc-skipframe", detachedSkipFrame)
       check(
         MPVLib.getPropertyString("hwdec") == "no" &&
-          MPVLib.getPropertyString("vd-lavc-skipframe") == "nonkey",
+          MPVLib.getPropertyString("vd-lavc-skipframe") == detachedSkipFrame,
       )
     }.onFailure { error ->
       Log.w(TAG, "Could not switch the detached video track to light decoding; suspending it instead", error)
     }.isSuccess
   }
 
+  private fun isSelectedTrackVp9Locked(): Boolean {
+    val codec =
+      MPVLib.getPropertyString("current-tracks/video/codec")
+        ?: MPVLib.getPropertyString("video-codec")
+        ?: return false
+    val normalized = codec.lowercase()
+    return normalized == "vp9" || normalized == "vp09" || normalized.contains("vp9")
+  }
+
   private fun restoreAttachedVideoDecoderLocked() {
     val saved = detachedDecoderRestore ?: return
     detachedDecoderRestore = null
+    decodeFailureCount = 0
+    lastDecodeFailureAtMs = 0L
+    lastDecoderRestoreAtMs = SystemClock.elapsedRealtime()
     // The two options are independent. Try both even on a build where one property is not
     // supported; an option readback failure must not strand a valid replacement Surface.
     for ((name, value) in listOf("vd-lavc-skipframe" to saved.skipFrame, "hwdec" to saved.hwdec)) {

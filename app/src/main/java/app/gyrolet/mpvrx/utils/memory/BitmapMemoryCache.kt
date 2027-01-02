@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.util.LruCache
 import app.gyrolet.mpvrx.utils.device.DevicePerformance
 import java.lang.ref.WeakReference
+import java.util.WeakHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** A bounded bitmap cache, sized in KiB, that participates in application memory trimming. */
@@ -13,6 +14,10 @@ internal open class BitmapMemoryCache<K : Any>(
   heapDivisor: Int,
   maxSizeMiB: Int,
 ) : LruCache<K, Bitmap>(budgetKiB(heapDivisor, maxSizeMiB)) {
+  // Pin each Bitmap's size on first measurement so recycling a cached Bitmap elsewhere cannot
+  // make LruCache.sizeOf() return a smaller value during eviction and throw IllegalStateException.
+  private val cachedSizes = WeakHashMap<Bitmap, Int>()
+
   init {
     BitmapMemoryCaches.register(this)
   }
@@ -20,7 +25,10 @@ internal open class BitmapMemoryCache<K : Any>(
   override fun sizeOf(
     key: K,
     value: Bitmap,
-  ): Int = ((value.allocationByteCount.toLong() + 1023L) / 1024L).coerceAtLeast(1L).toInt()
+  ): Int =
+    synchronized(cachedSizes) {
+      cachedSizes[value] ?: computeBitmapSizeKiB(value).also { cachedSizes[value] = it }
+    }
 
   internal fun trimMemory(evict: Boolean) {
     if (evict) evictAll() else trimToSize(size() / 2)
@@ -29,6 +37,12 @@ internal open class BitmapMemoryCache<K : Any>(
 
   /** Publish UI snapshots once after a bulk trim, rather than allocating a map per eviction. */
   protected open fun onMemoryTrim() = Unit
+}
+
+private fun computeBitmapSizeKiB(bitmap: Bitmap): Int {
+  if (bitmap.isRecycled) return 1
+  val bytes = runCatching { bitmap.allocationByteCount.toLong() }.getOrDefault(0L)
+  return ((bytes + 1023L) / 1024L).coerceAtLeast(1L).toInt()
 }
 
 private fun budgetKiB(
