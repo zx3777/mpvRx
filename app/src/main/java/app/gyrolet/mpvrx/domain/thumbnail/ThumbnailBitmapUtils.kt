@@ -13,7 +13,7 @@ import android.graphics.Bitmap
 import kotlin.math.abs
 
 internal const val MAX_THUMBNAIL_SIZE = 512
-internal const val THUMBNAIL_JPEG_QUALITY = 90
+internal const val THUMBNAIL_JPEG_QUALITY = 80
 
 /**
  * Cache-key name of thumbnail quality. Thumbnails have no size limit: each is decoded at the size

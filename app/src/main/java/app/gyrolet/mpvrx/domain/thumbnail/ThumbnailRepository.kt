@@ -72,6 +72,24 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 private const val NETWORK_THUMBNAIL_FAILURE_RETRY_MS = 30_000L
+private val FAST_NETWORK_THUMBNAIL_EXTENSIONS =
+  setOf(
+    "mkv",
+    "webm",
+    "ts",
+    "m2ts",
+    "mts",
+    "flv",
+    "avi",
+    "rmvb",
+    "rm",
+    "wmv",
+    "asf",
+    "vob",
+    "ogv",
+    "ogg",
+    "mxf",
+  )
 private const val LOCAL_THUMBNAIL_FAILURE_RETRY_MS = 60_000L
 private const val RESOLVED_PATH_TTL_MS = 60_000L
 private const val AUDIO_ARTWORK_SMALL_TIER_PX = 256
@@ -157,7 +175,14 @@ class ThumbnailRepository(
 
   @Volatile private var workLimits = WorkLimits(thumbnailParallelism())
 
-  private val networkGenerationSemaphore = Semaphore(1)
+  private val networkGenerationSemaphore = Semaphore(3)
+  private val ftpNetworkGenerationSemaphore = Semaphore(2)
+
+  private fun networkSemaphoreFor(connection: NetworkConnection?): Semaphore =
+    when (connection?.protocol) {
+      NetworkProtocol.FTP, NetworkProtocol.SFTP -> ftpNetworkGenerationSemaphore
+      else -> networkGenerationSemaphore
+    }
   private val maxFolderBatchSize = 12
 
   private data class FolderState(
@@ -1607,7 +1632,7 @@ class ThumbnailRepository(
       )
 
     val bitmap =
-      networkGenerationSemaphore.withPermit {
+      networkSemaphoreFor(connection).withPermit {
         (
           if (connection != null) {
             connection
@@ -1671,12 +1696,22 @@ class ThumbnailRepository(
           mimeType = mimeType ?: NetworkMimeTypes.forFileName(path) ?: "application/octet-stream",
         )
 
-      extractNetworkVideoFrame(
-        url = localUrl,
-        strategy = strategy,
-        targetWidth = targetWidth.takeIf { it > 0 },
-        targetHeight = targetHeight.takeIf { it > 0 },
-      ) ?: generateFastNetworkThumbnail(localUrl, targetWidth, targetHeight)
+      if (!BuildConfig.IS_PLAY_STORE_BUILD && prefersFastThumbnailsForNetwork(path)) {
+        generateFastNetworkThumbnail(localUrl, targetWidth, targetHeight, strategy)
+          ?: extractNetworkVideoFrame(
+            url = localUrl,
+            strategy = strategy,
+            targetWidth = targetWidth.takeIf { it > 0 },
+            targetHeight = targetHeight.takeIf { it > 0 },
+          )
+      } else {
+        extractNetworkVideoFrame(
+          url = localUrl,
+          strategy = strategy,
+          targetWidth = targetWidth.takeIf { it > 0 },
+          targetHeight = targetHeight.takeIf { it > 0 },
+        ) ?: generateFastNetworkThumbnail(localUrl, targetWidth, targetHeight, strategy)
+      }
     } catch (cancellation: CancellationException) {
       throw cancellation
     } catch (_: Exception) {
@@ -1760,16 +1795,27 @@ class ThumbnailRepository(
 
   private fun thumbnailQualityKey(): String = THUMBNAIL_QUALITY_KEY
 
+  private fun prefersFastThumbnailsForNetwork(path: String): Boolean {
+    val ext = path.substringBefore('?').substringAfterLast('.', "").lowercase()
+    return ext in FAST_NETWORK_THUMBNAIL_EXTENSIONS
+  }
+
   private suspend fun generateFastNetworkThumbnail(
     path: String,
     widthPx: Int,
     heightPx: Int,
+    strategy: ThumbnailStrategy? = null,
   ): Bitmap? {
     if (BuildConfig.IS_PLAY_STORE_BUILD) return null
+    val seekSeconds =
+      when (strategy) {
+        ThumbnailStrategy.FirstFrame, ThumbnailStrategy.EmbeddedOrFirstFrame -> 0.5
+        else -> 10.0
+      }
     return try {
       FastThumbnails.generateAsync(
         path,
-        10.0,
+        seekSeconds,
         maxOf(widthPx, heightPx, MAX_THUMBNAIL_SIZE),
         useHwDec = false,
       )

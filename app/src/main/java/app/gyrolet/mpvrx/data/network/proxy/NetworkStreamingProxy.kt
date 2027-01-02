@@ -16,13 +16,16 @@ import app.gyrolet.mpvrx.domain.network.NetworkPath
 import app.gyrolet.mpvrx.domain.network.encodeNetworkPathForUrl
 import app.gyrolet.mpvrx.repository.NetworkRepository
 import app.gyrolet.mpvrx.utils.logging.Log
+import android.os.SystemClock
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,6 +64,13 @@ class NetworkStreamingProxy private constructor() :
       // chunks for each probe and limit the resident cache on memory-constrained devices.
       private const val ISO_RANGE_CHUNK_BYTES = 1L * 1024 * 1024
       private const val ISO_RANGE_CHUNK_CACHE_BYTES = 16L * 1024 * 1024
+
+      // Thumbnail probes only read headers and a single keyframe. Keep range prefetches small and
+      // reuse idle upstream connections briefly so scrolling lists do not re-authenticate per file.
+      private const val THUMB_RANGE_CHUNK_BYTES = 512L * 1024
+      private const val THUMB_RANGE_CHUNK_CACHE_BYTES = 4L * 1024 * 1024
+      private const val THUMB_CLIENT_POOL_MAX_PER_CONN = 3
+      private const val THUMB_CLIENT_IDLE_TTL_MS = 30_000L
       private const val RANGE_CHUNK_READ_TIMEOUT_MS = 45_000L
       private const val CHUNK_TRANSFER_BUFFER_BYTES = 64 * 1024
       private const val RANGE_CONTIGUITY_BYTES = 16L * 1024 * 1024
@@ -94,6 +104,7 @@ class NetworkStreamingProxy private constructor() :
       val primaryPath: NetworkPath,
       fileSize: Long,
       val primaryMimeType: String,
+      val isThumbnailStream: Boolean = false,
     ) {
       // Cache sizes for the primary media and sibling resources (HLS segments, keys, maps, etc.).
       // A seek can otherwise issue repeated serialized size probes before every range request.
@@ -102,9 +113,21 @@ class NetworkStreamingProxy private constructor() :
           if (fileSize >= 0L) put(primaryPath, fileSize)
         }
       val isDiscImage = primaryPath.value.endsWith(".iso", ignoreCase = true)
-      val rangeChunkBytes = if (isDiscImage) ISO_RANGE_CHUNK_BYTES else RANGE_CHUNK_BYTES
+      val rangeChunkBytes =
+        when {
+          isThumbnailStream -> THUMB_RANGE_CHUNK_BYTES
+          isDiscImage -> ISO_RANGE_CHUNK_BYTES
+          else -> RANGE_CHUNK_BYTES
+        }
       val chunkCache =
-        RangeChunkCache(maxResidentBytes = if (isDiscImage) ISO_RANGE_CHUNK_CACHE_BYTES else RANGE_CHUNK_CACHE_BYTES)
+        RangeChunkCache(
+          maxResidentBytes =
+            when {
+              isThumbnailStream -> THUMB_RANGE_CHUNK_CACHE_BYTES
+              isDiscImage -> ISO_RANGE_CHUNK_CACHE_BYTES
+              else -> RANGE_CHUNK_CACHE_BYTES
+            },
+        )
       val clientMutex = Mutex()
 
       private class RangeCluster(
@@ -156,8 +179,17 @@ class NetworkStreamingProxy private constructor() :
     private val proxyJob = SupervisorJob()
     private val proxyScope = CoroutineScope(Dispatchers.IO + proxyJob)
     private val tokenByRegistration = ConcurrentHashMap<String, String>()
+    private data class PooledThumbClient(
+      val client: NetworkClient,
+      val pooledAtMs: Long,
+    )
+
     private val streamsByToken = ConcurrentHashMap<String, StreamInfo>()
     private val closingStreams = ConcurrentHashMap.newKeySet<StreamInfo>()
+    private val thumbClientPoolLock = Any()
+    private val thumbClientPool = HashMap<Long, ArrayDeque<PooledThumbClient>>()
+    private var thumbPoolCleanupJob: Job? = null
+    @Volatile private var shuttingDown: Boolean = false
 
     /** Registers a caller-owned logical stream and returns a credential-free loopback URL. */
     @Synchronized
@@ -196,6 +228,7 @@ class NetworkStreamingProxy private constructor() :
           primaryPath = path,
           fileSize = fileSize,
           primaryMimeType = sanitizeMimeType(mimeType),
+          isThumbnailStream = streamId.startsWith("thumb_"),
         )
 
       streamsByToken[token] = streamInfo
@@ -618,6 +651,12 @@ class NetworkStreamingProxy private constructor() :
       streamInfo.clientMutex.withLock {
         if (streamInfo.closed) return@withLock Result.failure(IOException("Network stream is no longer registered"))
         var client = streamInfo.client
+        if (client == null && streamInfo.isThumbnailStream) {
+          borrowThumbClient(streamInfo.connectionId)?.let { pooled ->
+            streamInfo.client = pooled
+            client = pooled
+          }
+        }
         if (client == null) {
           val candidate =
             repository.createClient(streamInfo.connectionId).getOrElse { error ->
@@ -740,9 +779,121 @@ class NetworkStreamingProxy private constructor() :
       }
     }
 
+    private fun borrowThumbClient(connectionId: Long): NetworkClient? {
+      val now = SystemClock.elapsedRealtime()
+      val stale = ArrayList<NetworkClient>()
+      var reusable: NetworkClient? = null
+      synchronized(thumbClientPoolLock) {
+        val queue = thumbClientPool[connectionId]
+        if (queue != null) {
+          while (queue.isNotEmpty()) {
+            val entry = queue.removeLast()
+            if (now - entry.pooledAtMs <= THUMB_CLIENT_IDLE_TTL_MS && entry.client.isConnected()) {
+              reusable = entry.client
+              break
+            } else {
+              stale.add(entry.client)
+            }
+          }
+          if (queue.isEmpty()) thumbClientPool.remove(connectionId)
+        }
+      }
+      if (stale.isNotEmpty()) {
+        proxyScope.launch {
+          stale.forEach { client -> runCatching { client.disconnect() } }
+        }
+      }
+      return reusable
+    }
+
+    private suspend fun releaseThumbClient(
+      connectionId: Long,
+      client: NetworkClient,
+    ) {
+      if (shuttingDown || !client.isConnected() || !proxyJob.isActive) {
+        runCatching { client.disconnect() }
+        return
+      }
+      var evicted: NetworkClient? = null
+      synchronized(thumbClientPoolLock) {
+        val queue = thumbClientPool.getOrPut(connectionId) { ArrayDeque() }
+        if (queue.size >= THUMB_CLIENT_POOL_MAX_PER_CONN) {
+          evicted = queue.removeFirst().client
+        }
+        queue.addLast(PooledThumbClient(client, SystemClock.elapsedRealtime()))
+        scheduleThumbPoolCleanupLocked()
+      }
+      evicted?.let { old -> runCatching { old.disconnect() } }
+    }
+
+    private fun scheduleThumbPoolCleanupLocked() {
+      if (thumbPoolCleanupJob?.isActive == true) return
+      thumbPoolCleanupJob =
+        proxyScope.launch {
+          while (true) {
+            delay(THUMB_CLIENT_IDLE_TTL_MS)
+            val now = SystemClock.elapsedRealtime()
+            val expired = ArrayList<NetworkClient>()
+            var hasRemaining = false
+            synchronized(thumbClientPoolLock) {
+              val iterator = thumbClientPool.entries.iterator()
+              while (iterator.hasNext()) {
+                val queue = iterator.next().value
+                while (queue.isNotEmpty()) {
+                  val head = queue.first()
+                  if (now - head.pooledAtMs >= THUMB_CLIENT_IDLE_TTL_MS || !head.client.isConnected()) {
+                    expired.add(queue.removeFirst().client)
+                  } else {
+                    break
+                  }
+                }
+                if (queue.isEmpty()) {
+                  iterator.remove()
+                } else {
+                  hasRemaining = true
+                }
+              }
+              if (!hasRemaining) {
+                thumbPoolCleanupJob = null
+              }
+            }
+            expired.forEach { client -> runCatching { client.disconnect() } }
+            if (!hasRemaining) break
+          }
+        }
+    }
+
+    private fun drainThumbClientPool(): List<NetworkClient> =
+      synchronized(thumbClientPoolLock) {
+        thumbPoolCleanupJob?.cancel()
+        thumbPoolCleanupJob = null
+        val all = ArrayList<NetworkClient>()
+        thumbClientPool.values.forEach { queue ->
+          while (queue.isNotEmpty()) {
+            all.add(queue.removeFirst().client)
+          }
+        }
+        thumbClientPool.clear()
+        all
+      }
+
     private suspend fun close(streamInfo: StreamInfo) =
       withContext(NonCancellable) {
         streamInfo.closed = true
+        if (streamInfo.isThumbnailStream) {
+          // Stop any in-flight range prefetches first so the underlying client has no active read
+          // before returning it to the thumbnail connection pool.
+          streamInfo.chunkCache.cancelInProgressFills()
+          streamInfo.chunkCache.dispose()
+          streamInfo.clientMutex.withLock {
+            val client = streamInfo.client
+            streamInfo.client = null
+            if (client != null) {
+              releaseThumbClient(streamInfo.connectionId, client)
+            }
+          }
+          return@withContext
+        }
         // Terminate transport reads before closing their buffered streams: close() can otherwise
         // wait on the same monitor as a blocked read, keeping an old SMB transfer alive on reopen.
         streamInfo.clientMutex.withLock {
@@ -756,6 +907,7 @@ class NetworkStreamingProxy private constructor() :
       }
 
     private fun cleanup() {
+      shuttingDown = true
       val streams =
         synchronized(this) {
           tokenByRegistration.clear()
@@ -764,9 +916,11 @@ class NetworkStreamingProxy private constructor() :
             closingStreams.clear()
           }
         }
+      val pooledClients = drainThumbClientPool()
 
       proxyScope.launch {
         streams.forEach { close(it) }
+        (pooledClients + drainThumbClientPool()).forEach { client -> runCatching { client.disconnect() } }
         proxyScope.cancel()
       }
     }

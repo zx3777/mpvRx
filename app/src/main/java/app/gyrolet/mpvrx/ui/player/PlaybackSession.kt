@@ -459,6 +459,8 @@ object PlaybackSession : MPVLib.EventObserver {
   private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
   private val networkCueScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var networkCueJob: Job? = null
+  private var mkvColorJob: Job? = null
+  private var mkvColorApplied = false
   @Volatile private var networkCueApplied = false
 
   @Volatile private var pendingAsyncStopJob: Job? = null
@@ -4216,6 +4218,7 @@ object PlaybackSession : MPVLib.EventObserver {
               beginSessionBatteryMeasurementLocked(_state.value.generation)
               applyAutoEqLocked()
               applyCrossfadeLocked()
+              clearMkvColorFilterLocked()
             }
             if (supersededStopGeneration != 0L && _state.value.generation > supersededStopGeneration) {
               // libmpv normally delivers the old STOP END_FILE before START_FILE for the replacement.
@@ -4251,6 +4254,7 @@ object PlaybackSession : MPVLib.EventObserver {
             loadedAudiobookDurationMs = ((MPVLib.getPropertyDouble("duration") ?: 0.0) * 1000).toLong().coerceAtLeast(0)
             current.currentItem?.let { AudiobookPlayback.onFileLoaded(it, current.generation) }
             loadNetworkCueSheetLocked(current.currentItem, current.generation)
+            applyMkvVp9ColorOverrideLocked(current.currentItem, current.generation)
             val restoringPosition = pendingPositionRestoreGeneration == current.generation
             val appliedPaused = restoringPosition || desiredPaused
             // Popup skips already have a presentation surface. Release the load mute before
@@ -5138,6 +5142,70 @@ object PlaybackSession : MPVLib.EventObserver {
       val path = item.originalUri.takeIf { it.startsWith('/') } ?: Uri.parse(item.originalUri).resolveLocalPath(context)
       path?.let(CueSheet::forAudioFile)
     }.getOrNull()
+  }
+
+  private fun clearMkvColorFilterLocked() {
+    mkvColorJob?.cancel()
+    mkvColorJob = null
+    if (!mkvColorApplied) return
+    mkvColorApplied = false
+    val removal = arrayOf("vf", "remove", "@mkvcolor")
+    if (MpvConfigOverridePolicy.shouldSuppress(removal)) return
+    val _ = runCatching { MPVLib.command(*removal) }
+  }
+
+  private fun applyMkvVp9ColorOverrideLocked(
+    item: PlaybackItem?,
+    generation: Long,
+  ) {
+    clearMkvColorFilterLocked()
+    if (item == null || item.audiobook != null || item.isDefinitelyAudioOnly()) return
+    val addProbe = arrayOf("vf", "add", "@mkvcolor:format")
+    if (MpvConfigOverridePolicy.shouldSuppress(addProbe)) return
+    val fileFormat = MPVLib.getPropertyString("file-format").orEmpty()
+    if (!fileFormat.contains("matroska", ignoreCase = true) &&
+      !fileFormat.contains("webm", ignoreCase = true)
+    ) {
+      return
+    }
+    val videoFormat = MPVLib.getPropertyString("video-format").orEmpty()
+    val videoCodec = MPVLib.getPropertyString("video-codec").orEmpty()
+    if (!videoFormat.contains("vp9", ignoreCase = true) &&
+      !videoCodec.contains("vp9", ignoreCase = true)
+    ) {
+      return
+    }
+    val mpvPath = MPVLib.getPropertyString("path")
+    val originalUri = item.originalUri
+    val context = applicationContext
+    mkvColorJob =
+      networkCueScope.launch {
+        val metadata =
+          try {
+            MatroskaVp9ColorReader.read(context, mpvPath, originalUri)
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (error: Exception) {
+            Log.d(TAG, "Skipped MKV VP9 color override (${error::class.java.simpleName})")
+            null
+          }
+        val filterSpec = metadata?.toVfFormatSpec() ?: return@launch
+        withCore(Unit) {
+          if (_state.value.generation != generation || _state.value.phase == PlaybackPhase.STOPPING) {
+            return@withCore
+          }
+          val addCmd = arrayOf("vf", "add", "@mkvcolor:$filterSpec")
+          if (MpvConfigOverridePolicy.shouldSuppress(addCmd)) return@withCore
+          if (mkvColorApplied) {
+            val _ = runCatching { MPVLib.command("vf", "remove", "@mkvcolor") }
+          }
+          val applied = runCatching { MPVLib.command(*addCmd) }.isSuccess
+          mkvColorApplied = applied
+          if (applied) {
+            Log.i(TAG, "Applied MKV VP9 color override: $filterSpec")
+          }
+        }
+      }
   }
 
   private fun loadNetworkCueSheetLocked(
