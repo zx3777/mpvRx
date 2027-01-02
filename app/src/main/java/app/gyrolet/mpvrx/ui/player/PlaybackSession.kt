@@ -989,10 +989,17 @@ object PlaybackSession : MPVLib.EventObserver {
                 val activated =
                   runCatching {
                     // wid is observable: a kept track may use the hardware decoder and decode every
-                    // frame again. Before vo, which mediacodec_embed cannot initialize without it.
-                    restoreAttachedVideoDecoderLocked()
-                    MPVLib.setPropertyString("vo", videoOutput)
-                    MPVLib.setPropertyString("force-window", "yes")
+                    // frame again. mediacodec_embed needs hwdec before vo; standard GPU VOs need vo
+                    // restored first so hwdec=mediacodec does not fail against vo=null on 4K resume.
+                    if (videoOutput == MediaCodecEmbed.VO) {
+                      restoreAttachedVideoDecoderLocked()
+                      MPVLib.setPropertyString("vo", videoOutput)
+                      MPVLib.setPropertyString("force-window", "yes")
+                    } else {
+                      MPVLib.setPropertyString("vo", videoOutput)
+                      MPVLib.setPropertyString("force-window", "yes")
+                      restoreAttachedVideoDecoderLocked()
+                    }
                     // Readiness is "Surface bound and wid applied", not "a video output object
                     // exists". mpv creates the output itself once a load or a video-track
                     // selection gives it something to configure. When the previous output was
@@ -1031,6 +1038,51 @@ object PlaybackSession : MPVLib.EventObserver {
                     }
                   if (stillCurrent) callback()
                 }
+              }
+              // Guard against 4K MediaCodec/VO black-screen stalls after background return:
+              // if a video track is active yet vo-configured stays false, re-select vid cleanly.
+              for (waitMs in longArrayOf(400L, 900L)) {
+                delay(waitMs)
+                val recoveredOrDone =
+                  nativeLock.withLock {
+                    if (token != surfaceAttachmentToken ||
+                      attachedSurfaceOwner !== owner ||
+                      !rendererOutputReady ||
+                      !_state.value.surfaceAttached ||
+                      !surface.isValid ||
+                      !initialized
+                    ) {
+                      return@withLock true
+                    }
+                    val currentState = _state.value
+                    if (loadedGeneration != currentState.generation ||
+                      currentState.phase !in setOf(PlaybackPhase.READY, PlaybackPhase.BACKGROUND)
+                    ) {
+                      return@withLock true
+                    }
+                    val activeVid = MPVLib.getPropertyString("vid")?.toIntOrNull()
+                    if (activeVid == null || activeVid <= 0) return@withLock true
+                    val voConfigured = MPVLib.getPropertyBoolean("vo-configured") == true
+                    val currentVo = MPVLib.getPropertyString("current-vo")
+                    if (voConfigured && !currentVo.isNullOrBlank() && currentVo != "null") {
+                      return@withLock true
+                    }
+                    Log.w(
+                      TAG,
+                      "Video output stalled after Surface reattachment " +
+                        "(current-vo=$currentVo, vo-configured=$voConfigured); reselecting vid=$activeVid",
+                    )
+                    runCatching {
+                      MPVLib.setPropertyString("vo", videoOutput)
+                      MPVLib.setPropertyString("force-window", "yes")
+                      MPVLib.setPropertyString("vid", "no")
+                      MPVLib.setPropertyInt("vid", activeVid)
+                    }.onFailure { error ->
+                      Log.w(TAG, "Failed to reinitialize video chain after Surface reattachment", error)
+                    }
+                    false
+                  }
+                if (recoveredOrDone) break
               }
               return@launch
             }

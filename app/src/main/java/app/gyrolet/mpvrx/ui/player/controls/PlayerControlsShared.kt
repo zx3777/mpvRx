@@ -805,9 +805,9 @@ fun RenderPlayerButton(
           ControlsButton(
             icon = button.icon,
             onClick = {
-              if (button == PlayerButton.POPUP_PLAY) onOpenPopupPlayer(false) else activity.enterPipModeHidingOverlay()
+              if (button == PlayerButton.POPUP_PLAY) onOpenPopupPlayer(true) else activity.enterPipModeHidingOverlay()
             },
-            onLongClick = { if (button == PlayerButton.POPUP_PLAY) onOpenPopupPlayer(true) },
+            onLongClick = { if (button == PlayerButton.POPUP_PLAY) onOpenPopupPlayer(false) },
             onLongClickLabel =
               if (button == PlayerButton.POPUP_PLAY) stringResource(R.string.popup_play_go_home) else null,
             title = getPlayerButtonLabel(button),

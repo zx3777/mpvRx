@@ -39,6 +39,7 @@ private const val PIP_REWIND = 3
 private const val PIP_FORWARD = 4
 private const val PIP_CLOSE = 5
 private const val PIP_AUDIO_ONLY = 6
+private const val PIP_NEXT = 7
 
 class MPVPipHelper(
   private val activity: AppCompatActivity,
@@ -47,6 +48,7 @@ class MPVPipHelper(
   private val isVideoLoaded: () -> Boolean = { false },
   private val allowAutoEnter: () -> Boolean = { true },
   private val onAudioOnly: (() -> Unit)? = null,
+  private val onNext: (() -> Unit)? = null,
 ) : KoinComponent {
   constructor(
     activity: AppCompatActivity,
@@ -55,7 +57,8 @@ class MPVPipHelper(
     isVideoLoaded: () -> Boolean = { false },
     allowAutoEnter: () -> Boolean = { true },
     onAudioOnly: (() -> Unit)? = null,
-  ) : this(activity, { mpvView }, isAudioPlayer, isVideoLoaded, allowAutoEnter, onAudioOnly)
+    onNext: (() -> Unit)? = null,
+  ) : this(activity, { mpvView }, isAudioPlayer, isVideoLoaded, allowAutoEnter, onAudioOnly, onNext)
 
   private val playerPreferences: PlayerPreferences by inject()
   private var pipReceiver: BroadcastReceiver? = null
@@ -94,6 +97,9 @@ class MPVPipHelper(
             PIP_AUDIO_ONLY -> {
               onAudioOnly?.invoke()
               return
+            }
+            PIP_NEXT -> {
+              onNext?.invoke()
             }
           }
           updatePictureInPictureParams()
@@ -218,18 +224,23 @@ class MPVPipHelper(
       } else {
         createRemoteAction("play", Icons.Platform.Play, PIP_PLAY)
       }
-    val rewindAction = createRemoteAction("rewind 10 seconds", Icons.Platform.Replay10, PIP_REWIND)
-    val forwardAction = createRemoteAction("forward 10 seconds", Icons.Platform.Forward10, PIP_FORWARD)
-    if (onAudioOnly == null) {
-      return listOf(rewindAction, playPauseAction, forwardAction)
-    }
-    val audioOnlyAction =
-      createRemoteAction(
-        activity.getString(app.gyrolet.mpvrx.R.string.pref_notification_visibility_audio),
-        app.gyrolet.mpvrx.R.drawable.ic_pip_audio_only,
-        PIP_AUDIO_ONLY,
-      )
-    return listOf(rewindAction, playPauseAction, forwardAction, audioOnlyAction)
+    val leftAction =
+      if (onAudioOnly != null) {
+        createRemoteAction(
+          activity.getString(app.gyrolet.mpvrx.R.string.pref_notification_visibility_audio),
+          app.gyrolet.mpvrx.R.drawable.ic_pip_audio_only,
+          PIP_AUDIO_ONLY,
+        )
+      } else {
+        createRemoteAction("rewind 10 seconds", Icons.Platform.Replay10, PIP_REWIND)
+      }
+    val rightAction =
+      if (onNext != null) {
+        createRemoteAction("next", Icons.Platform.Next, PIP_NEXT)
+      } else {
+        createRemoteAction("forward 10 seconds", Icons.Platform.Forward10, PIP_FORWARD)
+      }
+    return listOf(leftAction, playPauseAction, rightAction)
   }
 
   private fun createRemoteAction(

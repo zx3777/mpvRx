@@ -2058,6 +2058,7 @@ open class PlayerActivity :
         isVideoLoaded = { isReady },
         allowAutoEnter = ::allowsAutoEnterPip,
         onAudioOnly = ::switchFromPipToAudioOnly,
+        onNext = ::playNextQueueItem,
       )
   }
 
