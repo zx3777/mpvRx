@@ -24,7 +24,7 @@ on:
           - debug
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -180,3 +180,38 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+      - name: Publish direct APK to latest Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |-
+          set -euo pipefail
+          out_dir="app/build/outputs/apk/${FLAVOR}/${BUILD_TYPE}"
+          apk_src="$(ls -1 "$out_dir"/app-${FLAVOR}-arm64-v8a-${BUILD_TYPE}*.apk | head -n 1)"
+          test -f "$apk_src"
+          apk_name="mpvrx-${FLAVOR}-arm64-v8a-${BUILD_TYPE}-${{ steps.metadata.outputs.short_sha }}.apk"
+          cp -f "$apk_src" "$apk_name"
+
+          tag="latest"
+          title="Latest Build (${{ steps.metadata.outputs.short_sha }})"
+          notes="Auto-built from commit \`${{ github.sha }}\` (${FLAVOR} / ${BUILD_TYPE} / arm64-v8a)."
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            old_assets="$(gh release view "$tag" --json assets --jq '.assets[].name' || true)"
+            if [[ -n "$old_assets" ]]; then
+              while IFS= read -r asset; do
+                [[ -n "$asset" ]] && gh release delete-asset "$tag" "$asset" -y || true
+              done <<< "$old_assets"
+            fi
+            gh release upload "$tag" "$apk_name" --clobber
+            gh release edit "$tag" --title "$title" --notes "$notes" --target "${{ github.sha }}"
+          else
+            gh release create "$tag" "$apk_name"               --title "$title"               --notes "$notes"               --target "${{ github.sha }}"               --prerelease
+          fi
+
+          dl_url="https://github.com/${{ github.repository }}/releases/download/${tag}/${apk_name}"
+          {
+            echo "### Direct APK Download"
+            echo "- [${apk_name}](${dl_url})"
+          } >> "$GITHUB_STEP_SUMMARY"
