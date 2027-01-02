@@ -1,4 +1,4 @@
-﻿/*
+/*
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * This program is free software: you can redistribute it and/or modify
@@ -351,7 +351,7 @@ fun RenderPlayerButton(
             )
             viewModel.getPlaylistInfo()?.let { playlistInfo ->
               Text(
-                " 鈥?$playlistInfo",
+                " • $playlistInfo",
                 maxLines = 1,
                 overflow = TextOverflow.Visible,
                 style = MaterialTheme.typography.bodySmall,
@@ -417,7 +417,7 @@ fun RenderPlayerButton(
               )
               viewModel.getPlaylistInfo()?.let { playlistInfo ->
                 Text(
-                  " 鈥?$playlistInfo",
+                  " • $playlistInfo",
                   maxLines = 1,
                   overflow = TextOverflow.Visible,
                   style = MaterialTheme.typography.bodySmall,
@@ -1787,7 +1787,7 @@ fun RenderPlayerButton(
                 modifier = Modifier.size(18.dp),
               )
               Text(
-                text = "${stat.time} 鈥?${stat.network}",
+                text = "${stat.time} • ${stat.network}",
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
@@ -1844,7 +1844,7 @@ fun RenderPlayerButton(
                   modifier = Modifier.size(18.dp),
                 )
                 Text(
-                  text = "${stat.time} 鈥?${stat.network}",
+                  text = "${stat.time} • ${stat.network}",
                   color = MaterialTheme.colorScheme.primary,
                   style = MaterialTheme.typography.bodySmall,
                   maxLines = 1,
@@ -1945,9 +1945,9 @@ internal fun readBatterySnapshot(context: Context): BatterySnapshot {
       ?.div(10f)
   val tempText =
     if (tempCelsius != null) {
-      String.format("%.1f掳C", tempCelsius)
+      String.format("%.1f°C", tempCelsius)
     } else {
-      "--掳C"
+      "--°C"
     }
 
   return BatterySnapshot(
