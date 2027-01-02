@@ -28,7 +28,8 @@ import kotlin.math.min
 internal object MatroskaVp9ColorReader {
   private const val TAG = "MatroskaVp9Color"
 
-  private const val MAX_HEADER_BYTES = 512 * 1024
+  private const val MAX_HTTP_HEADER_BYTES = 512 * 1024
+  private const val MAX_LOCAL_HEADER_BYTES = 1024 * 1024
   private const val HTTP_CONNECT_TIMEOUT_MS = 1_500
   private const val HTTP_READ_TIMEOUT_MS = 2_000
   private const val MAX_DEPTH = 6
@@ -55,22 +56,48 @@ internal object MatroskaVp9ColorReader {
     val matrix: Int? = null,
     val range: Int? = null,
   ) {
-    fun hasAnyKnownValue(): Boolean =
+    fun hasColorSpaceValue(): Boolean =
       mapPrimaries(primaries) != null ||
         mapTransfer(transfer) != null ||
-        mapMatrix(matrix) != null ||
-        mapRange(range) != null
+        mapMatrix(matrix) != null
+
+    fun hasAnyKnownValue(): Boolean = hasColorSpaceValue() || mapRange(range) != null
 
     /**
      * Builds an mpv `format` filter specification that only overrides color metadata without
      * setting `fmt=`, keeping hardware frames (`mediacodec` / `mediacodec-copy`) zero-copy.
+     * When an MKV Colour block omits either primaries or colormatrix while specifying the other,
+     * pair the matching counterpart so Qualcomm's wrong guess does not remain mixed in.
      */
     fun toVfFormatSpec(): String? {
+      var mappedPrimaries = mapPrimaries(primaries)
+      val mappedTransfer = mapTransfer(transfer)
+      var mappedMatrix = mapMatrix(matrix)
+      val mappedRange = mapRange(range)
+
+      if (mappedMatrix == null) {
+        mappedMatrix =
+          when {
+            mappedPrimaries == "bt.709" -> "bt.709"
+            mappedPrimaries == "bt.2020" || mappedTransfer == "pq" || mappedTransfer == "hlg" -> "bt.2020-ncl"
+            mappedPrimaries == "bt.601-625" || mappedPrimaries == "bt.601-525" -> "bt.601"
+            else -> null
+          }
+      }
+      if (mappedPrimaries == null) {
+        mappedPrimaries =
+          when {
+            mappedMatrix == "bt.709" -> "bt.709"
+            mappedMatrix == "bt.2020-ncl" || mappedMatrix == "bt.2020-cl" -> "bt.2020"
+            else -> null
+          }
+      }
+
       val parts = ArrayList<String>(4)
-      mapPrimaries(primaries)?.let { parts.add("primaries=$it") }
-      mapTransfer(transfer)?.let { parts.add("gamma=$it") }
-      mapMatrix(matrix)?.let { parts.add("colormatrix=$it") }
-      mapRange(range)?.let { parts.add("colorlevels=$it") }
+      mappedPrimaries?.let { parts.add("primaries=$it") }
+      mappedTransfer?.let { parts.add("gamma=$it") }
+      mappedMatrix?.let { parts.add("colormatrix=$it") }
+      mappedRange?.let { parts.add("colorlevels=$it") }
       if (parts.isEmpty()) return null
       return "format=" + parts.joinToString(":")
     }
@@ -200,7 +227,7 @@ internal object MatroskaVp9ColorReader {
     }
 
     if (trackType == TRACK_TYPE_VIDEO &&
-      codecId?.equals("V_VP9", ignoreCase = true) == true &&
+      !codecId.isNullOrBlank() &&
       colour?.hasAnyKnownValue() == true
     ) {
       return colour
@@ -390,7 +417,7 @@ internal object MatroskaVp9ColorReader {
     runCatching {
       val file = File(path)
       if (!file.isFile || !file.canRead()) return null
-      FileInputStream(file).use { readUpTo(it, MAX_HEADER_BYTES) }
+      FileInputStream(file).use { readUpTo(it, MAX_LOCAL_HEADER_BYTES) }
     }.getOrNull()
 
   private fun readContentPrefix(
@@ -399,7 +426,7 @@ internal object MatroskaVp9ColorReader {
   ): ByteArray? =
     runCatching {
       context.contentResolver.openInputStream(Uri.parse(uriString))?.use {
-        readUpTo(it, MAX_HEADER_BYTES)
+        readUpTo(it, MAX_LOCAL_HEADER_BYTES)
       }
     }.getOrNull()
 
@@ -411,13 +438,13 @@ internal object MatroskaVp9ColorReader {
       conn.connectTimeout = HTTP_CONNECT_TIMEOUT_MS
       conn.readTimeout = HTTP_READ_TIMEOUT_MS
       conn.instanceFollowRedirects = true
-      conn.setRequestProperty("Range", "bytes=0-${MAX_HEADER_BYTES - 1}")
+      conn.setRequestProperty("Range", "bytes=0-${MAX_HTTP_HEADER_BYTES - 1}")
       conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) mpvRx")
       val code = conn.responseCode
       if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
         return null
       }
-      conn.inputStream.use { readUpTo(it, MAX_HEADER_BYTES) }
+      conn.inputStream.use { readUpTo(it, MAX_HTTP_HEADER_BYTES) }
     } catch (error: Exception) {
       Log.d(TAG, "Skipped HTTP EBML header read (${error::class.java.simpleName})")
       null

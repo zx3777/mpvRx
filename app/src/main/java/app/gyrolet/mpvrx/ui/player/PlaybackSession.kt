@@ -5163,33 +5163,83 @@ object PlaybackSession : MPVLib.EventObserver {
     val addProbe = arrayOf("vf", "add", "@mkvcolor:format")
     if (MpvConfigOverridePolicy.shouldSuppress(addProbe)) return
     val fileFormat = MPVLib.getPropertyString("file-format").orEmpty()
-    if (!fileFormat.contains("matroska", ignoreCase = true) &&
-      !fileFormat.contains("webm", ignoreCase = true)
-    ) {
-      return
-    }
-    val videoFormat = MPVLib.getPropertyString("video-format").orEmpty()
-    val videoCodec = MPVLib.getPropertyString("video-codec").orEmpty()
-    if (!videoFormat.contains("vp9", ignoreCase = true) &&
-      !videoCodec.contains("vp9", ignoreCase = true)
-    ) {
-      return
-    }
+    val isMatroska =
+      fileFormat.contains("mkv", ignoreCase = true) ||
+        fileFormat.contains("matroska", ignoreCase = true) ||
+        fileFormat.contains("webm", ignoreCase = true)
     val mpvPath = MPVLib.getPropertyString("path")
     val originalUri = item.originalUri
     val context = applicationContext
     mkvColorJob =
       networkCueScope.launch {
-        val metadata =
-          try {
-            MatroskaVp9ColorReader.read(context, mpvPath, originalUri)
-          } catch (cancelled: CancellationException) {
-            throw cancelled
-          } catch (error: Exception) {
-            Log.d(TAG, "Skipped MKV VP9 color override (${error::class.java.simpleName})")
+        val containerMeta =
+          if (isMatroska) {
+            try {
+              MatroskaVp9ColorReader.read(context, mpvPath, originalUri)
+            } catch (cancelled: CancellationException) {
+              throw cancelled
+            } catch (error: Exception) {
+              Log.d(TAG, "Skipped MKV color header read (${error::class.java.simpleName})")
+              null
+            }
+          } else {
             null
           }
-        val filterSpec = metadata?.toVfFormatSpec() ?: return@launch
+
+        val filterSpec =
+          if (containerMeta?.hasColorSpaceValue() == true) {
+            containerMeta.toVfFormatSpec()
+          } else {
+            // For untagged >1080p SDR files (MP4/MKV, H.264/VP9/HEVC), Qualcomm MediaCodec
+            // frequently misclassifies SDR output as bt.2020 + bt.1886. Wait briefly for the
+            // first decoded frame's video-params and correct bogus bt.2020 SDR to bt.709.
+            var fallbackSpec: String? = null
+            for (attempt in 0 until 15) {
+              if (_state.value.generation != generation || _state.value.phase == PlaybackPhase.STOPPING) {
+                return@launch
+              }
+              val params =
+                withCore(null) {
+                  val hwdec = MPVLib.getPropertyString("hwdec-current").orEmpty()
+                  val primaries = MPVLib.getPropertyString("video-params/primaries")
+                  val colormatrix = MPVLib.getPropertyString("video-params/colormatrix")
+                  val gamma = MPVLib.getPropertyString("video-params/gamma")
+                  val maxLuma = MPVLib.getPropertyDouble("video-params/max-luma")
+                  val sigPeak = MPVLib.getPropertyDouble("video-params/sig-peak")
+                  if (primaries == null || gamma == null || (hwdec.isEmpty() && attempt < 4)) {
+                    null
+                  } else {
+                    Triple(
+                      hwdec,
+                      Triple(primaries, colormatrix.orEmpty(), gamma),
+                      Pair(maxLuma, sigPeak),
+                    )
+                  }
+                }
+              if (params != null) {
+                val (hwdec, color, hdrLuma) = params
+                val (primaries, colormatrix, gamma) = color
+                val (maxLuma, sigPeak) = hdrLuma
+                val isMediaCodec = hwdec.contains("mediacodec", ignoreCase = true)
+                val isBogusBt2020Sdr =
+                  isMediaCodec &&
+                    (primaries.equals("bt.2020", ignoreCase = true) ||
+                      colormatrix.startsWith("bt.2020", ignoreCase = true)) &&
+                    gamma.equals("bt.1886", ignoreCase = true) &&
+                    (maxLuma == null || maxLuma <= 250.0) &&
+                    (sigPeak == null || sigPeak <= 1.5)
+                if (isBogusBt2020Sdr) {
+                  val rangeSuffix =
+                    MatroskaVp9ColorReader.mapRange(containerMeta?.range)?.let { ":colorlevels=$it" }.orEmpty()
+                  fallbackSpec = "format=primaries=bt.709:colormatrix=bt.709:gamma=bt.1886$rangeSuffix"
+                }
+                break
+              }
+              delay(100L)
+            }
+            fallbackSpec ?: containerMeta?.toVfFormatSpec()
+          } ?: return@launch
+
         withCore(Unit) {
           if (_state.value.generation != generation || _state.value.phase == PlaybackPhase.STOPPING) {
             return@withCore
@@ -5202,7 +5252,7 @@ object PlaybackSession : MPVLib.EventObserver {
           val applied = runCatching { MPVLib.command(*addCmd) }.isSuccess
           mkvColorApplied = applied
           if (applied) {
-            Log.i(TAG, "Applied MKV VP9 color override: $filterSpec")
+            Log.i(TAG, "Applied color override: $filterSpec")
           }
         }
       }
