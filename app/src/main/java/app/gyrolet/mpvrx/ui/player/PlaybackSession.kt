@@ -474,6 +474,9 @@ object PlaybackSession : MPVLib.EventObserver {
   private val _colorOverridePending = MutableStateFlow(false)
   val colorOverridePending: StateFlow<Boolean> = _colorOverridePending.asStateFlow()
   private var colorPendingReleaseJob: Job? = null
+  @Volatile private var autoGpuDumbModeBaselineEnabled = false
+  @Volatile private var autoGpuDumbModeContainerIsHdrOrWideGamut = false
+  private var appliedAutoGpuDumbMode: String? = null
   @Volatile private var networkCueApplied = false
 
   @Volatile private var pendingAsyncStopJob: Job? = null
@@ -895,6 +898,9 @@ object PlaybackSession : MPVLib.EventObserver {
           }
           initialized = false
           nativeCoreReady = false
+          autoGpuDumbModeBaselineEnabled = false
+          autoGpuDumbModeContainerIsHdrOrWideGamut = false
+          appliedAutoGpuDumbMode = null
           resetStatisticsState()
           activeCoreConfigurationKey = null
           activeUserScriptsKey = null
@@ -1611,6 +1617,7 @@ object PlaybackSession : MPVLib.EventObserver {
       // Track selection does not require an Android Surface, but a GPU video output does.
       // bindSurface() performs the real null -> configured output transition later.
       setNativeOptionLocked("vo", if (rendererOutputReady) videoOutput else "null")
+      syncAutoGpuDumbModeLocked()
     }
   }
 
@@ -1644,6 +1651,7 @@ object PlaybackSession : MPVLib.EventObserver {
           direct.forEach { (name, value) -> MPVLib.setPropertyString(name, value) }
         },
       )
+      syncAutoGpuDumbModeLocked()
     }
   }
 
@@ -1673,6 +1681,7 @@ object PlaybackSession : MPVLib.EventObserver {
         }.getOrNull() != null
       if (switched) {
         desiredVideoOutput = if (gpuNext) "gpu-next" else "gpu"
+        syncAutoGpuDumbModeLocked()
         // The core now matches the new renderer selection; anything unexpected rebuilds it on reopen.
         activeCoreConfigurationKey =
           activeCoreConfigurationKey
@@ -1709,6 +1718,7 @@ object PlaybackSession : MPVLib.EventObserver {
       }.getOrDefault(false)
       if (success) {
         desiredVideoOutput = vo
+        syncAutoGpuDumbModeLocked()
         activeCoreConfigurationKey = null
       } else {
         runCatching {
@@ -2020,6 +2030,9 @@ object PlaybackSession : MPVLib.EventObserver {
     _videoPanY.value = 0f
     initialized = false
     nativeCoreReady = false
+    autoGpuDumbModeBaselineEnabled = false
+    autoGpuDumbModeContainerIsHdrOrWideGamut = false
+    appliedAutoGpuDumbMode = null
     hdrOutputOptions.reset()
     audioVolumeLimit.reset()
     streamingOptionsApplied = false
@@ -2712,6 +2725,7 @@ object PlaybackSession : MPVLib.EventObserver {
       // `vf add` BEFORE loadfile so the filter is guaranteed active in libmpv before frame 1
       // decodes or seeks (avoiding per-file loadfile vf-append parsing quirks).
       clearMkvColorFilterLocked()
+      autoGpuDumbModeContainerIsHdrOrWideGamut = isHdrOrWideGamutContainer(preReadMkvColor)
       if (preAppliedColorSpec != null) {
         applyColorFilterCommandLocked(preAppliedColorSpec)
         if (mkvColorApplied) {
@@ -2719,6 +2733,9 @@ object PlaybackSession : MPVLib.EventObserver {
           preAppliedMkvColorSpec = preAppliedColorSpec
         }
       } else {
+        if (!resolvedItem.isDefinitelyAudioOnly() && resolvedItem.audiobook == null) {
+          setColorOverridePendingLocked(generation)
+        }
         if (preReadMkvColorCompleted) {
           mkvColorPrefetchGeneration = generation
           mkvColorPrefetchResult = generation to preReadMkvColor
@@ -2727,6 +2744,7 @@ object PlaybackSession : MPVLib.EventObserver {
           mkvColorPrefetchDeferred = pendingMkvColorDeferred
         }
       }
+      syncAutoGpuDumbModeLocked(checkLiveVideoParams = false)
 
       // loadfile closes the outgoing decoder and applies the incoming file's vid option.
       // A separate vid=no write tears down the outgoing picture ahead of the replacement.
@@ -2853,8 +2871,13 @@ object PlaybackSession : MPVLib.EventObserver {
     if (MpvConfigOverridePolicy.shouldSuppress(command)) return
     withCore(Unit) {
       val preparedCommand = prepareSeekCommandLocked(command)
-      if (handleAmbientShaderCommandLocked(preparedCommand)) return@withCore
-      MPVLib.command(*preparedCommand)
+      val handledAmbient = handleAmbientShaderCommandLocked(preparedCommand)
+      if (!handledAmbient) {
+        MPVLib.command(*preparedCommand)
+      }
+      if (preparedCommand.size >= 2 && preparedCommand[0] == "change-list" && preparedCommand[1] == "glsl-shaders") {
+        syncAutoGpuDumbModeLocked()
+      }
     }
   }
 
@@ -2878,6 +2901,9 @@ object PlaybackSession : MPVLib.EventObserver {
       if (MpvConfigOverridePolicy.shouldSuppress(command)) return@withLock true
       val preparedCommand = prepareSeekCommandLocked(command)
       if (!handleAmbientShaderCommandLocked(preparedCommand)) MPVLib.command(*preparedCommand)
+      if (preparedCommand.size >= 2 && preparedCommand[0] == "change-list" && preparedCommand[1] == "glsl-shaders") {
+        syncAutoGpuDumbModeLocked()
+      }
       true
     }
 
@@ -3127,6 +3153,7 @@ object PlaybackSession : MPVLib.EventObserver {
       setOptionString("deband", if (mode == Debanding.GPU) "yes" else "no")
       removeVideoFilter("deband")
       if (mode == Debanding.CPU) command("vf", "add", "@deband:gradfun=radius=12")
+      syncAutoGpuDumbModeLocked()
     }
 
   fun observeProperty(
@@ -3167,6 +3194,9 @@ object PlaybackSession : MPVLib.EventObserver {
         // must restore that value, not the preference captured at the first core startup.
         defaultUserAgent = value
         appliedUserAgent = value
+      }
+      if (nativeCoreReady && (name == "deband" || name == "interpolation" || name == "glsl-shaders" || name == "target-colorspace-hint")) {
+        syncAutoGpuDumbModeLocked()
       }
       result
     }
@@ -4107,6 +4137,7 @@ object PlaybackSession : MPVLib.EventObserver {
       ) {
         applyAmbientRenderStateLocked(listOf("glsl-shaders" to value))
         activeAmbientShaderPaths.clear()
+        syncAutoGpuDumbModeLocked()
         return@withCore
       }
       // A preference update can race with a shader install. Enforce the composition boundary
@@ -4135,6 +4166,7 @@ object PlaybackSession : MPVLib.EventObserver {
       when (property) {
         "user-agent" -> appliedUserAgent = value
         "http-header-fields" -> appliedHttpHeaderFields = value
+        "glsl-shaders", "deband", "interpolation", "target-colorspace-hint", "vo" -> syncAutoGpuDumbModeLocked()
       }
     }
   }
@@ -4263,12 +4295,20 @@ object PlaybackSession : MPVLib.EventObserver {
     if (!isFileMetadataProperty(property) || isFileMetadataReady()) {
       propString.emit(property, value)
     }
-    if ((property == "video-params/primaries" ||
-        property == "video-params/gamma" ||
-        property == "hwdec-current") &&
-      pendingFallbackColorGeneration != 0L
+    if (property == "video-params/primaries" ||
+      property == "video-params/gamma" ||
+      property == "hwdec-current"
     ) {
-      withCore(Unit) { tryApplyUntaggedBt2020SdrFallbackLocked() }
+      if (pendingFallbackColorGeneration != 0L || autoGpuDumbModeBaselineEnabled) {
+        withCore(Unit) {
+          if (pendingFallbackColorGeneration != 0L) {
+            tryApplyUntaggedBt2020SdrFallbackLocked()
+          }
+          if (autoGpuDumbModeBaselineEnabled) {
+            syncAutoGpuDumbModeLocked()
+          }
+        }
+      }
     }
     observerSnapshot().forEach { observer -> val _ = runCatching { observer.eventProperty(property, value) } }
   }
@@ -4875,12 +4915,15 @@ object PlaybackSession : MPVLib.EventObserver {
       desiredAmbientScaleY = geometry.canvasScaleY
       activeAmbientShaderPaths.clear()
       activeAmbientShaderPaths += path
+      syncAutoGpuDumbModeLocked()
       true
     }
 
   internal fun clearAmbientShader(): Boolean =
     withCore(true) {
-      clearAmbientShadersLocked(resetDesired = true)
+      val result = clearAmbientShadersLocked(resetDesired = true)
+      syncAutoGpuDumbModeLocked()
+      result
     }
 
   private fun handleAmbientShaderCommandLocked(command: Array<out String>): Boolean {
@@ -5275,6 +5318,7 @@ object PlaybackSession : MPVLib.EventObserver {
     pendingRangeOnlySpec = null
     preAppliedMkvColorGeneration = 0L
     preAppliedMkvColorSpec = null
+    autoGpuDumbModeContainerIsHdrOrWideGamut = false
     clearColorOverridePendingLocked(waitForRedraw = false)
     if (!mkvColorApplied) return
     mkvColorApplied = false
@@ -5288,13 +5332,87 @@ object PlaybackSession : MPVLib.EventObserver {
     _colorOverridePending.value = true
     colorPendingReleaseJob =
       networkCueScope.launch {
-        delay(600L)
+        delay(1500L)
         withCore(Unit) {
           if (_state.value.generation == generation) {
             _colorOverridePending.value = false
           }
         }
       }
+  }
+
+  internal fun configureAutoGpuDumbModeBaseline(enabled: Boolean) {
+    withCore(Unit, allowInitializing = true) {
+      autoGpuDumbModeBaselineEnabled = enabled
+      if (!enabled) {
+        appliedAutoGpuDumbMode = null
+      } else if (!nativeCoreReady && !MpvConfigOverridePolicy.isOwnedByMpvConf("gpu-dumb-mode")) {
+        if (runCatching { MPVLib.setOptionString("gpu-dumb-mode", "yes") }.getOrDefault(-1) >= 0) {
+          appliedAutoGpuDumbMode = "yes"
+        }
+      }
+    }
+  }
+
+  internal fun syncAutoGpuDumbMode() {
+    withReadyCore(Unit) { syncAutoGpuDumbModeLocked() }
+  }
+
+  private fun isHdrOrWideGamutContainer(meta: MatroskaVp9ColorReader.MkvColorMetadata?): Boolean {
+    if (meta == null) return false
+    if (meta.transfer == 16 || meta.transfer == 18) return true
+    if (meta.primaries == 9 || meta.primaries == 11 || meta.primaries == 12) return true
+    return false
+  }
+
+  private fun shouldEnableAutoGpuDumbModeLocked(checkLiveVideoParams: Boolean = true): Boolean {
+    if (!autoGpuDumbModeBaselineEnabled) return false
+    if (desiredVideoOutput != "gpu") return false
+    if (autoGpuDumbModeContainerIsHdrOrWideGamut) return false
+    if (activeAmbientShaderPaths.isNotEmpty()) return false
+    val shaders = MPVLib.getPropertyString("glsl-shaders")
+    if (!shaders.isNullOrBlank()) return false
+    val deband = MPVLib.getPropertyString("deband")
+    if (deband.equals("yes", ignoreCase = true) || deband == "1") return false
+    val interpolation = MPVLib.getPropertyString("interpolation")
+    if (!interpolation.isNullOrBlank() && !interpolation.equals("no", ignoreCase = true) && interpolation != "0") {
+      return false
+    }
+    val hdrHint = MPVLib.getPropertyString("target-colorspace-hint")
+    if (hdrHint.equals("yes", ignoreCase = true) || hdrHint == "1") return false
+
+    if (checkLiveVideoParams) {
+      val gamma = MPVLib.getPropertyString("video-params/gamma").orEmpty()
+      val sigPeak = MPVLib.getPropertyDouble("video-params/sig-peak")
+      if (gamma.equals("pq", ignoreCase = true) ||
+        gamma.equals("hlg", ignoreCase = true) ||
+        gamma.equals("srgb-hdr", ignoreCase = true) ||
+        (sigPeak != null && sigPeak > 1.5)
+      ) {
+        return false
+      }
+
+      val primaries = MPVLib.getPropertyString("video-params/primaries").orEmpty()
+      val isWideGamut =
+        primaries.equals("bt.2020", ignoreCase = true) ||
+          primaries.equals("display-p3", ignoreCase = true) ||
+          primaries.equals("dci-p3", ignoreCase = true)
+      if (isWideGamut && !mkvColorApplied && pendingFallbackColorGeneration == 0L) {
+        return false
+      }
+    }
+    return true
+  }
+
+  private fun syncAutoGpuDumbModeLocked(checkLiveVideoParams: Boolean = true) {
+    if (!initialized || !nativeCoreReady) return
+    if (MpvConfigOverridePolicy.isOwnedByMpvConf("gpu-dumb-mode")) return
+    val desired = if (shouldEnableAutoGpuDumbModeLocked(checkLiveVideoParams)) "yes" else "no"
+    if (appliedAutoGpuDumbMode == desired) return
+    if (runCatching { MPVLib.setPropertyString("gpu-dumb-mode", desired) }.isSuccess) {
+      appliedAutoGpuDumbMode = desired
+      Log.i(TAG, "Auto gpu-dumb-mode -> $desired")
+    }
   }
 
   private fun clearColorOverridePendingLocked(waitForRedraw: Boolean) {
@@ -5484,6 +5602,10 @@ object PlaybackSession : MPVLib.EventObserver {
     val prefetched = mkvColorPrefetchResult
     if (prefetched != null && prefetched.first == generation) {
       val containerMeta = prefetched.second
+      if (isHdrOrWideGamutContainer(containerMeta)) {
+        autoGpuDumbModeContainerIsHdrOrWideGamut = true
+        syncAutoGpuDumbModeLocked()
+      }
       if (containerMeta?.hasColorSpaceValue() == true) {
         val spec = containerMeta.toVfFormatSpec()
         if (spec != null) {
@@ -5523,6 +5645,10 @@ object PlaybackSession : MPVLib.EventObserver {
           if (_state.value.generation != generation || _state.value.phase == PlaybackPhase.STOPPING) {
             clearColorOverridePendingLocked(waitForRedraw = false)
             return@withCore
+          }
+          if (isHdrOrWideGamutContainer(containerMeta)) {
+            autoGpuDumbModeContainerIsHdrOrWideGamut = true
+            syncAutoGpuDumbModeLocked()
           }
           if (containerMeta?.hasColorSpaceValue() == true) {
             val spec = containerMeta.toVfFormatSpec()

@@ -511,6 +511,12 @@ class MPVView(
     PlaybackSession.setVideoOutput(backend.vo)
     PlaybackSession.setOptionString("gpu-api", backend.gpuApi)
     PlaybackSession.setOptionString("gpu-context", backend.gpuContext)
+    PlaybackSession.configureAutoGpuDumbModeBaseline(
+      backend.vo == "gpu" &&
+        inputs.profile == "fast" &&
+        !MpvConfigOverridePolicy.isOwnedByMpvConf("profile") &&
+        !MpvConfigOverridePolicy.isOwnedByMpvConf("gpu-dumb-mode"),
+    )
 
     val requestedHdrMode = if (inputs.hdrScreenOutputEnabled) inputs.hdrScreenModePreference else HdrScreenMode.OFF
     // Apply app HDR after MPVLib.init(), before the first loadfile. Native mpv.conf and the
@@ -692,6 +698,7 @@ class MPVView(
       Debanding.CPU -> PlaybackSession.command("vf", "add", "@deband:gradfun=radius=12")
       Debanding.GPU -> PlaybackSession.setOptionString("deband", "yes")
     }
+    PlaybackSession.syncAutoGpuDumbMode()
   }
 
   /**
