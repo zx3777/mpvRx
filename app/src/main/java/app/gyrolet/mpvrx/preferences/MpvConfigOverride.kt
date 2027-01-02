@@ -28,6 +28,7 @@ enum class MpvConfigOverride(
         "profile",
         "gpu-api",
         "gpu-context",
+        "gpu-dumb-mode",
       ) +
         if (app.gyrolet.mpvrx.BuildConfig.MPV_SUPPORTS_FONGMI_EXTENSIONS) {
           setOf("android-keep-video-frame")

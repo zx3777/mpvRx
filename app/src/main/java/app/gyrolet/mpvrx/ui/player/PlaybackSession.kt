@@ -723,6 +723,13 @@ object PlaybackSession : MPVLib.EventObserver {
         MPVLib.setPropertyString("http-header-fields", "")
         MPVLib.setPropertyString("referrer", "")
         MPVLib.command("load-config-file", configPath)
+        if (autoGpuDumbModeBaselineEnabled && appliedAutoGpuDumbMode != null) {
+          val effectiveDumbMode = MPVLib.getPropertyString("gpu-dumb-mode")
+          if (!effectiveDumbMode.equals(appliedAutoGpuDumbMode, ignoreCase = true)) {
+            autoGpuDumbModeBaselineEnabled = false
+            appliedAutoGpuDumbMode = null
+          }
+        }
         captureHttpDefaultsLocked()
         if (appFileMediaTitle == null || MPVLib.getPropertyString("force-media-title") != appFileMediaTitle) {
           configuredMediaTitle = MPVLib.getPropertyString("force-media-title")?.takeIf { it.isNotBlank() }
@@ -858,6 +865,15 @@ object PlaybackSession : MPVLib.EventObserver {
           // Runtime properties do not exist between MPVLib.create() and MPVLib.init(). Keep option
           // writes available in that window, but permit property reads only from this point on.
           nativeCoreReady = true
+          // If mpv.conf (or a profile inside it) explicitly changed gpu-dumb-mode away from the
+          // pre-init "yes" baseline, yield ownership so runtime toggles never overwrite mpv.conf.
+          if (autoGpuDumbModeBaselineEnabled && appliedAutoGpuDumbMode == "yes") {
+            val effectiveDumbMode = MPVLib.getPropertyString("gpu-dumb-mode")
+            if (!effectiveDumbMode.equals("yes", ignoreCase = true) && effectiveDumbMode != "1") {
+              autoGpuDumbModeBaselineEnabled = false
+              appliedAutoGpuDumbMode = null
+            }
+          }
           // Preserve the effective default after mpv.conf has been parsed. Per-media request
           // headers may temporarily override it, but must not leak into the next item.
           captureHttpDefaultsLocked()
@@ -5371,6 +5387,7 @@ object PlaybackSession : MPVLib.EventObserver {
 
   private fun syncAutoGpuDumbModeLocked() {
     if (!initialized || !nativeCoreReady) return
+    if (!autoGpuDumbModeBaselineEnabled && appliedAutoGpuDumbMode == null) return
     if (MpvConfigOverridePolicy.isOwnedByMpvConf("gpu-dumb-mode")) return
     val desired = if (shouldEnableAutoGpuDumbModeLocked()) "yes" else "no"
     if (appliedAutoGpuDumbMode == desired) return

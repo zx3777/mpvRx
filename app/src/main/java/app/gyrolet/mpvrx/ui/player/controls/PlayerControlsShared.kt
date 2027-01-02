@@ -59,7 +59,12 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
@@ -92,6 +97,7 @@ import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.liquidglass.AdaptiveControlsButton
 import app.gyrolet.mpvrx.ui.liquidglass.LiquidIconButton
 import app.gyrolet.mpvrx.ui.liquidglass.LiquidPillButton
+import app.gyrolet.mpvrx.ui.liquidglass.PlayerLiquidTokens
 import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassActive
 import app.gyrolet.mpvrx.ui.liquidglass.rememberPlayerControlShape
 import app.gyrolet.mpvrx.ui.player.Panels
@@ -198,6 +204,75 @@ internal fun rememberOpenPopupPlayer(activity: PlayerActivity): (Boolean) -> Uni
     } else {
       pendingGoHome = goHome
       showPermissionDialog = true
+    }
+  }
+}
+
+private const val FRAME_STEP_HOLD_INITIAL_DELAY_MS = 320L
+private const val FRAME_STEP_HOLD_REPEAT_INTERVAL_MS = 160L
+
+@Composable
+private fun Modifier.frameStepRepeatable(onStep: () -> Unit): Modifier {
+  val currentOnStep by rememberUpdatedState(onStep)
+  return pointerInput(Unit) {
+    awaitEachGesture {
+      val down = awaitFirstDown(requireUnconsumed = false)
+      down.consume()
+      var movedOut = false
+      val upBeforeHold =
+        withTimeoutOrNull(FRAME_STEP_HOLD_INITIAL_DELAY_MS) {
+          while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+            change.consume()
+            if (!change.pressed) return@withTimeoutOrNull true
+            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+              movedOut = true
+              return@withTimeoutOrNull true
+            }
+          }
+        }
+      if (upBeforeHold == true) {
+        if (!movedOut) currentOnStep()
+        return@awaitEachGesture
+      }
+      while (true) {
+        currentOnStep()
+        val released =
+          withTimeoutOrNull(FRAME_STEP_HOLD_REPEAT_INTERVAL_MS) {
+            while (true) {
+              val event = awaitPointerEvent()
+              val change = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+              change.consume()
+              val outsideBounds =
+                change.position.x < 0f ||
+                  change.position.y < 0f ||
+                  change.position.x > size.width.toFloat() ||
+                  change.position.y > size.height.toFloat()
+              if (!change.pressed || outsideBounds) return@withTimeoutOrNull true
+            }
+          }
+        if (released == true) break
+      }
+    }
+  }
+}
+
+@Composable
+internal fun InvisibleLayoutPlaceholder(
+  hidden: Boolean,
+  content: @Composable () -> Unit,
+) {
+  if (!hidden) {
+    content()
+  } else {
+    Layout(content = content) { measurables, constraints ->
+      val placeables = measurables.map { it.measure(constraints) }
+      val width = placeables.maxOfOrNull { it.width } ?: 0
+      val height = placeables.maxOfOrNull { it.height } ?: 0
+      layout(width, height) {
+        // Not placed intentionally: preserves exact slot geometry without drawing or intercepting touches.
+      }
     }
   }
 }
@@ -548,8 +623,6 @@ fun RenderPlayerButton(
 
       PlayerButton.FRAME_NAVIGATION -> {
         val isExpanded by viewModel.isFrameNavigationExpanded.collectAsState()
-        val isSnapshotLoading by viewModel.isSnapshotLoading.collectAsState()
-        val context = LocalContext.current
         val frameShape = rememberPlayerControlShape(isExpanded)
 
         AnimatedContent(
@@ -570,44 +643,54 @@ fun RenderPlayerButton(
                 horizontalPadding = 4.dp,
                 active = isExpanded,
               ) {
-                LiquidIconButton(
-                  icon = Icons.RoundedFilled.FastRewind,
-                  onClick = {
-                    viewModel.frameStepBackward()
-                    viewModel.resetFrameNavigationTimer()
-                  },
+                LiquidPillButton(
+                  onClick = {},
+                  isInteractive = false,
+                  modifier =
+                    Modifier
+                      .requiredSize(buttonSize - 4.dp)
+                      .frameStepRepeatable { viewModel.frameStepBackward() },
                   tint = if (borderless) controlColor else buttonContentColor,
-                  size = buttonSize - 4.dp,
-                )
-                if (isSnapshotLoading) {
-                  Box(contentAlignment = Alignment.Center, modifier = Modifier.size(buttonSize - 4.dp)) {
-                    CircularProgressIndicator(
-                      modifier = Modifier.size(16.dp),
-                      strokeWidth = 2.dp,
-                      color = if (borderless) controlColor else MaterialTheme.colorScheme.primary,
-                    )
-                  }
-                } else {
-                  LiquidIconButton(
-                    icon = Icons.RoundedFilled.Aperture,
-                    onClick = {
-                      viewModel.takeSnapshot(context)
-                      viewModel.resetFrameNavigationTimer()
-                    },
-                    onLongClick = { onOpenSheet(Sheets.FrameNavigation) },
-                    tint = if (borderless) controlColor else buttonContentColor,
-                    size = buttonSize - 4.dp,
+                  height = buttonSize - 4.dp,
+                  horizontalPadding = 0.dp,
+                ) {
+                  AppSymbolIcon(
+                    imageVector = Icons.RoundedFilled.FastRewind,
+                    contentDescription =
+                      androidx.compose.ui.res.stringResource(
+                        app.gyrolet.mpvrx.R.string.ui_previous_frame,
+                      ),
+                    tint = LocalContentColor.current,
+                    modifier = Modifier.size(PlayerLiquidTokens.IconSize),
                   )
                 }
                 LiquidIconButton(
-                  icon = Icons.RoundedFilled.FastForward,
-                  onClick = {
-                    viewModel.frameStepForward()
-                    viewModel.resetFrameNavigationTimer()
-                  },
+                  icon = Icons.RoundedFilled.Close,
+                  onClick = { viewModel.toggleFrameNavigationExpanded() },
                   tint = if (borderless) controlColor else buttonContentColor,
                   size = buttonSize - 4.dp,
                 )
+                LiquidPillButton(
+                  onClick = {},
+                  isInteractive = false,
+                  modifier =
+                    Modifier
+                      .requiredSize(buttonSize - 4.dp)
+                      .frameStepRepeatable { viewModel.frameStepForward() },
+                  tint = if (borderless) controlColor else buttonContentColor,
+                  height = buttonSize - 4.dp,
+                  horizontalPadding = 0.dp,
+                ) {
+                  AppSymbolIcon(
+                    imageVector = Icons.RoundedFilled.FastForward,
+                    contentDescription =
+                      androidx.compose.ui.res.stringResource(
+                        app.gyrolet.mpvrx.R.string.ui_next_frame,
+                      ),
+                    tint = LocalContentColor.current,
+                    modifier = Modifier.size(PlayerLiquidTokens.IconSize),
+                  )
+                }
               }
             } else {
               Surface(
@@ -637,10 +720,7 @@ fun RenderPlayerButton(
                       Modifier
                         .size(buttonSize - 4.dp)
                         .clip(CircleShape)
-                        .clickable(onClick = {
-                          viewModel.frameStepBackward()
-                          viewModel.resetFrameNavigationTimer()
-                        }),
+                        .frameStepRepeatable { viewModel.frameStepBackward() },
                   ) {
                     Box(contentAlignment = Alignment.Center) {
                       AppSymbolIcon(
@@ -655,51 +735,27 @@ fun RenderPlayerButton(
                     }
                   }
 
-                  // Camera / Loading button
-                  if (isSnapshotLoading) {
-                    Surface(
-                      shape = CircleShape,
-                      color = playerButtonContainerColor(),
-                      border = BorderStroke(1.dp, playerButtonBorderColor()),
-                      modifier = Modifier.size(buttonSize - 4.dp),
-                    ) {
-                      Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        CircularProgressIndicator(
-                          modifier = Modifier.size(16.dp),
-                          strokeWidth = 2.dp,
-                          color = if (borderless) controlColor else MaterialTheme.colorScheme.primary,
-                        )
-                      }
-                    }
-                  } else {
-                    @OptIn(ExperimentalFoundationApi::class)
-                    Surface(
-                      shape = CircleShape,
-                      color = playerButtonContainerColor(),
-                      border = BorderStroke(1.dp, playerButtonBorderColor()),
-                      modifier =
-                        Modifier
-                          .size(buttonSize - 4.dp)
-                          .clip(CircleShape)
-                          .combinedClickable(
-                            onClick = {
-                              viewModel.takeSnapshot(context)
-                              viewModel.resetFrameNavigationTimer()
-                            },
-                            onLongClick = { onOpenSheet(Sheets.FrameNavigation) },
+                  // Close frame navigation button
+                  Surface(
+                    shape = CircleShape,
+                    color = playerButtonContainerColor(),
+                    border = BorderStroke(1.dp, playerButtonBorderColor()),
+                    modifier =
+                      Modifier
+                        .size(buttonSize - 4.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = { viewModel.toggleFrameNavigationExpanded() }),
+                  ) {
+                    Box(contentAlignment = Alignment.Center) {
+                      AppSymbolIcon(
+                        imageVector = Icons.RoundedFilled.Close,
+                        contentDescription =
+                          androidx.compose.ui.res.stringResource(
+                            app.gyrolet.mpvrx.R.string.ui_close,
                           ),
-                    ) {
-                      Box(contentAlignment = Alignment.Center) {
-                        AppSymbolIcon(
-                          imageVector = Icons.RoundedFilled.Aperture,
-                          contentDescription =
-                            androidx.compose.ui.res.stringResource(
-                              app.gyrolet.mpvrx.R.string.ui_take_screenshot,
-                            ),
-                          tint = if (borderless) controlColor else buttonContentColor,
-                          modifier = Modifier.size(20.dp),
-                        )
-                      }
+                        tint = if (borderless) controlColor else buttonContentColor,
+                        modifier = Modifier.size(20.dp),
+                      )
                     }
                   }
 
@@ -711,10 +767,7 @@ fun RenderPlayerButton(
                       Modifier
                         .size(buttonSize - 4.dp)
                         .clip(CircleShape)
-                        .clickable(onClick = {
-                          viewModel.frameStepForward()
-                          viewModel.resetFrameNavigationTimer()
-                        }),
+                        .frameStepRepeatable { viewModel.frameStepForward() },
                   ) {
                     Box(contentAlignment = Alignment.Center) {
                       AppSymbolIcon(

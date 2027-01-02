@@ -8049,69 +8049,40 @@ class PlayerViewModel(
   fun toggleFrameNavigationExpanded() {
     val wasExpanded = _isFrameNavigationExpanded.value
     _isFrameNavigationExpanded.update { !it }
-    // Update frame info and pause when expanding (going from false to true)
     if (!wasExpanded) {
-      // Pause the video if it's playing
+      // Pause the video if it's playing and hide other overlays so the frame is unobstructed
       if (paused != true) {
         pauseUnpause()
       }
-      updateFrameInfo()
-      showFrameInfoOverlay()
-      resetFrameNavigationTimer()
+      hideControls()
     } else {
-      // Cancel timer when manually collapsing
-      frameNavigationCollapseJob?.cancel()
+      showControls()
     }
   }
 
-  private fun showFrameInfoOverlay() {
-    playerUpdate.value = PlayerUpdates.FrameInfo(_currentFrame.value, _totalFrames.value)
-  }
+  private var inlineFrameStepJob: Job? = null
 
   fun frameStepForward() {
-    viewModelScope.launch(Dispatchers.IO) {
-      if (paused != true) {
-        pauseUnpause()
-        delay(50)
+    if (inlineFrameStepJob?.isActive == true) return
+    inlineFrameStepJob =
+      viewModelScope.launch(Dispatchers.IO) {
+        if (paused != true) {
+          pauseUnpause()
+          delay(50)
+        }
+        PlaybackSession.command("no-osd", "frame-step")
       }
-      PlaybackSession.command("no-osd", "frame-step")
-      delay(100)
-      updateFrameInfo()
-      withContext(Dispatchers.Main) {
-        showFrameInfoOverlay()
-        // Reset the inactivity timer
-        resetFrameNavigationTimer()
-      }
-    }
   }
 
   fun frameStepBackward() {
-    viewModelScope.launch(Dispatchers.IO) {
-      if (paused != true) {
-        pauseUnpause()
-        delay(50)
-      }
-      PlaybackSession.command("no-osd", "frame-back-step")
-      delay(100)
-      updateFrameInfo()
-      withContext(Dispatchers.Main) {
-        showFrameInfoOverlay()
-        // Reset the inactivity timer
-        resetFrameNavigationTimer()
-      }
-    }
-  }
-
-  private var frameNavigationCollapseJob: Job? = null
-
-  fun resetFrameNavigationTimer() {
-    frameNavigationCollapseJob?.cancel()
-    frameNavigationCollapseJob =
-      viewModelScope.launch {
-        delay(10000) // 10 seconds
-        if (_isFrameNavigationExpanded.value) {
-          _isFrameNavigationExpanded.value = false
+    if (inlineFrameStepJob?.isActive == true) return
+    inlineFrameStepJob =
+      viewModelScope.launch(Dispatchers.IO) {
+        if (paused != true) {
+          pauseUnpause()
+          delay(50)
         }
+        PlaybackSession.command("no-osd", "frame-back-step")
       }
   }
 

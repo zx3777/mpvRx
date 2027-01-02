@@ -487,6 +487,9 @@ fun PlayerControls(
   val tvPlayFocusRequester = rememberTvInitialFocusRequester(enabled = controlsShown)
   val statisticsPage by advancedPreferences.enabledStatisticsPage.collectAsState()
   val areControlsLocked by viewModel.areControlsLocked.collectAsState()
+  val isFrameNavigationExpanded by viewModel.isFrameNavigationExpanded.collectAsState()
+  val sheetShown by viewModel.sheetShown.collectAsState()
+  val panelShown by viewModel.panelShown.collectAsState()
   val seekBarShown by viewModel.seekBarShown.collectAsState()
   val paused by PlaybackSession.propBoolean["pause"].collectAsStateWithLifecycle()
   val playbackSessionState by PlaybackSession.state.collectAsStateWithLifecycle()
@@ -863,12 +866,22 @@ fun PlayerControls(
         !defaultAudioPlayer
     }
 
+  val isFrameNavPinned =
+    isFrameNavigationExpanded &&
+      !areControlsLocked &&
+      !isPlayerDrawerShown &&
+      sheetShown == Sheets.None &&
+      panelShown == Panels.None
+  val controlsEffectivelyVisible =
+    controlsShown && !areControlsLocked && !areSlidersShown && !(isFrameNavPinned && isHorizontalSeekGesture)
+  val isFrameNavSoloOnly = isFrameNavPinned && !controlsEffectivelyVisible
+
   val transparentOverlay by animateFloatAsState(
-    if (controlsShown && !areControlsLocked && !areSlidersShown) .8f else 0f,
+    if (controlsEffectivelyVisible) .8f else 0f,
     animationSpec =
       if (controlsStyle == ControlsAnimationStyle.None) {
         snap()
-      } else if (controlsShown && !areControlsLocked && !areSlidersShown) {
+      } else if (controlsEffectivelyVisible) {
         playerControlsEnterAnimationSpec(controlsMotion.enterMs)
       } else {
         playerControlsExitAnimationSpec(controlsMotion.exitMs)
@@ -879,7 +892,7 @@ fun PlayerControls(
   // Vignette behind the top and bottom bars. Fades with the bars instead of sliding, so it stays
   // anchored to the frame edges whatever animation style the bars themselves use.
   val edgeVignetteAlpha by animateFloatAsState(
-    if (controlsShown && !areControlsLocked && !areSlidersShown) {
+    if (controlsEffectivelyVisible) {
       if (enableLiquidGlass) 0.6f else 1f
     } else {
       0f
@@ -887,7 +900,7 @@ fun PlayerControls(
     animationSpec =
       if (controlsStyle == ControlsAnimationStyle.None) {
         snap()
-      } else if (controlsShown && !areControlsLocked && !areSlidersShown) {
+      } else if (controlsEffectivelyVisible) {
         playerControlsEnterAnimationSpec(controlsMotion.enterMs)
       } else {
         playerControlsExitAnimationSpec(controlsMotion.exitMs)
@@ -1106,27 +1119,29 @@ fun PlayerControls(
   }
 
   val renderLandscapeButton: @Composable (PlayerButton) -> Unit = { button ->
-    RenderPlayerButton(
-      button = button,
-      chapters = chapters,
-      currentChapter = currentChapter,
-      isPortrait = false,
-      isSpeedNonOne = isSpeedNonOne,
-      currentZoom = currentZoom,
-      aspect = aspect,
-      mediaTitle = mediaTitle,
-      decoder = decoder,
-      playbackSpeed = playbackSpeed ?: 1f,
-      onBackPress = onBackPress,
-      onOpenSheet = onOpenSheet,
-      onOpenPanel = onOpenPanel,
-      onOpenPopupPlayer = openPopupPlayer,
-      viewModel = viewModel,
-      activity = playerActivity,
-      buttonSize = LandscapeActionSize,
-      // Compact rendering belongs to drawer tiles; player controls retain live labels and expansion.
-      compact = false,
-    )
+    InvisibleLayoutPlaceholder(hidden = isFrameNavSoloOnly && button != PlayerButton.FRAME_NAVIGATION) {
+      RenderPlayerButton(
+        button = button,
+        chapters = chapters,
+        currentChapter = currentChapter,
+        isPortrait = false,
+        isSpeedNonOne = isSpeedNonOne,
+        currentZoom = currentZoom,
+        aspect = aspect,
+        mediaTitle = mediaTitle,
+        decoder = decoder,
+        playbackSpeed = playbackSpeed ?: 1f,
+        onBackPress = onBackPress,
+        onOpenSheet = onOpenSheet,
+        onOpenPanel = onOpenPanel,
+        onOpenPopupPlayer = openPopupPlayer,
+        viewModel = viewModel,
+        activity = playerActivity,
+        buttonSize = LandscapeActionSize,
+        // Compact rendering belongs to drawer tiles; player controls retain live labels and expansion.
+        compact = false,
+      )
+    }
   }
 
   CompositionLocalProvider(
@@ -1534,11 +1549,21 @@ fun PlayerControls(
               val currentAspectRatio by viewModel.currentAspectRatio.collectAsState()
               val videoZoom by viewModel.videoZoom.collectAsState()
 
-              val areButtonsVisible = controlsShown && !areControlsLocked && !areSlidersShown
+              val areButtonsVisible = controlsEffectivelyVisible
               val seekbarVisible =
-                (controlsShown || if (isHorizontalSeekActive) showSeekbarDuringHorizontalSeeking else seekBarShown) &&
-                  !areControlsLocked &&
-                  !areSlidersShown
+                if (isFrameNavPinned) {
+                  controlsEffectivelyVisible
+                } else {
+                  (controlsShown || if (isHorizontalSeekActive) showSeekbarDuringHorizontalSeeking else seekBarShown) &&
+                    !areControlsLocked &&
+                    !areSlidersShown
+                }
+              val topRightHasFrameNav = PlayerButton.FRAME_NAVIGATION in topRightButtons
+              val bottomLandscapeHasFrameNav =
+                PlayerButton.FRAME_NAVIGATION in bottomLeftButtons ||
+                  PlayerButton.FRAME_NAVIGATION in bottomRightButtons
+              val bottomBarHasFrameNav =
+                if (isPortrait) PlayerButton.FRAME_NAVIGATION in portraitBottomButtons else bottomLandscapeHasFrameNav
               val leftCustomButtons = remember(customButtons) { customButtons.filter { it.isLeft } }
               val rightCustomButtons = remember(customButtons) { customButtons.filterNot { it.isLeft } }
               val showLandscapeLeftCustomButtons = areButtonsVisible && !isPortrait && leftCustomButtons.isNotEmpty()
@@ -1587,6 +1612,7 @@ fun PlayerControls(
               val skipChipVisible =
                 currentSkippableSegment != null &&
                   !areSlidersShown &&
+                  !isFrameNavSoloOnly &&
                   ((controlsShown && !areControlsLocked) || showSkipChipAuto)
 
               var updateInteracting by remember(currentPlayerUpdate) { mutableStateOf(false) }
@@ -2232,10 +2258,8 @@ fun PlayerControls(
 
               AnimatedVisibility(
                 visible =
-                  controlsShown &&
-                    !areControlsLocked &&
-                    !areSlidersShown &&
-                    (sharedLandscapeRow || !showBufferingIndicator),
+                  (areButtonsVisible && (sharedLandscapeRow || !showBufferingIndicator)) ||
+                    (sharedLandscapeRow && isFrameNavPinned && bottomLandscapeHasFrameNav),
                 enter = controlsMotion.center.enter,
                 exit = controlsMotion.center.exit,
                 modifier =
@@ -2271,7 +2295,11 @@ fun PlayerControls(
                           },
                         playbackWidth = landscapePlaybackWidth,
                         renderButton = renderLandscapeButton,
-                        playbackControls = playbackControls,
+                        playbackControls = {
+                          InvisibleLayoutPlaceholder(hidden = isFrameNavSoloOnly) {
+                            playbackControls()
+                          }
+                        },
                         scrollTracker = controlsBarScrollTracker,
                       )
                     }
@@ -2418,7 +2446,7 @@ fun PlayerControls(
               ) {
                 val titleControls: @Composable () -> Unit = {
                   AnimatedVisibility(
-                    visible = controlsShown && !areControlsLocked && !areSlidersShown,
+                    visible = areButtonsVisible,
                     enter = controlsMotion.left.enter,
                     exit = controlsMotion.left.exit,
                   ) {
@@ -2462,7 +2490,7 @@ fun PlayerControls(
                       title = titleControls,
                       actions = {
                         AnimatedVisibility(
-                          visible = controlsShown && !areControlsLocked && !areSlidersShown,
+                          visible = areButtonsVisible || (isFrameNavPinned && topRightHasFrameNav),
                           enter = controlsMotion.right.enter,
                           exit = controlsMotion.right.exit,
                         ) {
@@ -2479,7 +2507,7 @@ fun PlayerControls(
                     )
                   }
                   AnimatedVisibility(
-                    visible = controlsShown && !areControlsLocked && !areSlidersShown,
+                    visible = areButtonsVisible,
                     enter = controlsMotion.left.enter,
                     exit = controlsMotion.left.exit,
                   ) {
@@ -2489,7 +2517,7 @@ fun PlayerControls(
               }
 
               AnimatedVisibility(
-                visible = separateBottomActions && controlsShown && !areControlsLocked && !areSlidersShown,
+                visible = separateBottomActions && (areButtonsVisible || (isFrameNavPinned && bottomBarHasFrameNav)),
                 enter = controlsMotion.right.enter,
                 exit = controlsMotion.right.exit,
                 modifier =
@@ -2534,6 +2562,7 @@ fun PlayerControls(
                     horizontalArrangement = Arrangement.spacedBy(spacing.small, Alignment.CenterHorizontally),
                     modifier = Modifier.onSizeChanged { if (it.height > 0) bottomHeights.rightButtons = it.height },
                     scrollTracker = controlsBarScrollTracker,
+                    soloFrameNavigation = isFrameNavSoloOnly,
                   )
                 } else {
                   PlayerButtonTheme {

@@ -192,6 +192,7 @@ internal fun BottomPlayerControlsPortrait(
     ),
   modifier: Modifier = Modifier,
   scrollTracker: ScrollInProgressTracker? = null,
+  soloFrameNavigation: Boolean = false,
 ) {
   PlayerButtonTheme {
     val enableLiquidGlass = liquidGlassActive()
@@ -239,21 +240,23 @@ internal fun BottomPlayerControlsPortrait(
           )
         }
         // Unbounded scroll width would stretch a long title pill across the whole row.
-        if (button ==
-          PlayerButton.VIDEO_TITLE
-        ) {
-          Box(Modifier.widthIn(max = 220.dp)) { renderButton() }
-        } else {
-          renderButton()
+        InvisibleLayoutPlaceholder(hidden = soloFrameNavigation && button != PlayerButton.FRAME_NAVIGATION) {
+          if (button == PlayerButton.VIDEO_TITLE) {
+            Box(Modifier.widthIn(max = 220.dp)) { renderButton() }
+          } else {
+            renderButton()
+          }
         }
       }
       if (showVideoQualitySelector) {
-        ControlsButton(
-          icon = Icons.RoundedFilled.Hd,
-          onClick = { onOpenSheet(Sheets.VideoQuality) },
-          title = stringResource(R.string.player_video_quality_button),
-          modifier = Modifier.size(48.dp),
-        )
+        InvisibleLayoutPlaceholder(hidden = soloFrameNavigation) {
+          ControlsButton(
+            icon = Icons.RoundedFilled.Hd,
+            onClick = { onOpenSheet(Sheets.VideoQuality) },
+            title = stringResource(R.string.player_video_quality_button),
+            modifier = Modifier.size(48.dp),
+          )
+        }
       }
     }
   }
