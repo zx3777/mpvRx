@@ -911,7 +911,7 @@ fun VideoCard(
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
               )
-              if (showProgressBar) {
+              if (!video.isAudio && showProgressBar) {
                 Spacer(modifier = Modifier.width(8.dp))
                 VideoProgressPieIndicator(progress = pieProgress, isWatched = isWatched, size = 20.dp)
               }
@@ -1012,6 +1012,10 @@ fun VideoCard(
               style = MaterialTheme.typography.labelMedium,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+          }
+          if (video.isAudio && showProgressBar) {
+            Spacer(modifier = Modifier.width(8.dp))
+            VideoProgressPieIndicator(progress = pieProgress, isWatched = isWatched, size = 20.dp)
           }
         }
       }

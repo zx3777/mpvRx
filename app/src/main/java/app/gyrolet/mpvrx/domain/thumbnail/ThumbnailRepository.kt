@@ -1136,20 +1136,35 @@ class ThumbnailRepository(
   private fun durationFileName(key: String): String =
     keyToFileName(key).removeSuffix(".jpg") + ".dur"
 
-  private fun readNetworkDurationFromDisk(diskKey: String): Long? =
+  private fun networkDurationDiskKey(identity: String): String =
+    "media-dur-v1|$identity"
+
+  private fun readNetworkDurationFromDisk(
+    identity: String,
+    legacyDiskKey: String? = null,
+  ): Long? =
     diskCacheLock.read {
-      val file = File(networkDiskDir, durationFileName(diskKey))
-      if (!file.isFile) return@read null
-      runCatching { file.readText().trim().toLongOrNull() }.getOrNull()?.takeIf { it > 0L }
+      val primary = File(networkDiskDir, durationFileName(networkDurationDiskKey(identity)))
+      if (primary.isFile) {
+        val parsed = runCatching { primary.readText().trim().toLongOrNull() }.getOrNull()?.takeIf { it > 0L }
+        if (parsed != null) return@read parsed
+      }
+      if (legacyDiskKey != null) {
+        val legacy = File(networkDiskDir, durationFileName(legacyDiskKey))
+        if (legacy.isFile) {
+          return@read runCatching { legacy.readText().trim().toLongOrNull() }.getOrNull()?.takeIf { it > 0L }
+        }
+      }
+      null
     }
 
   private fun writeNetworkDurationToDisk(
-    diskKey: String,
+    identity: String,
     durationMs: Long,
     revision: Long,
   ) {
     if (durationMs <= 0L) return
-    val file = File(networkDiskDir, durationFileName(diskKey))
+    val file = File(networkDiskDir, durationFileName(networkDurationDiskKey(identity)))
     diskCacheLock.write {
       if (revision != cacheRevision.value) return@write
       runCatching {
@@ -1161,15 +1176,38 @@ class ThumbnailRepository(
 
   private fun recordNetworkDuration(
     identity: String,
-    diskKey: String,
+    @Suppress("UNUSED_PARAMETER") diskKey: String,
     durationMs: Long,
     revision: Long,
   ) {
     if (durationMs <= 0L) return
     networkDurationCache[identity] = durationMs
     networkDurationFailedAt.remove(identity)
-    writeNetworkDurationToDisk(diskKey, durationMs, revision)
+    writeNetworkDurationToDisk(identity, durationMs, revision)
   }
+
+  fun getCachedDurationInMemory(
+    path: String,
+    connection: NetworkConnection? = null,
+  ): Long? {
+    val identity = networkThumbnailIdentity(path, connection)
+    return networkDurationCache[identity]
+  }
+
+  suspend fun getCachedDurationForNetworkPath(
+    path: String,
+    connection: NetworkConnection? = null,
+  ): Long? =
+    withContext(Dispatchers.IO) {
+      val identity = networkThumbnailIdentity(path, connection)
+      networkDurationCache[identity]?.let { return@withContext it }
+      val legacyDiskKey = networkThumbnailDiskKey(identity)
+      readNetworkDurationFromDisk(identity, legacyDiskKey)?.let { cached ->
+        networkDurationCache[identity] = cached
+        return@withContext cached
+      }
+      null
+    }
 
   private fun probeNetworkDurationMs(url: String): Long? =
     runCatching {
@@ -1193,7 +1231,7 @@ class ThumbnailRepository(
       val identity = networkThumbnailIdentity(path, connection)
       networkDurationCache[identity]?.let { return@withContext it }
       val diskKey = networkThumbnailDiskKey(identity)
-      readNetworkDurationFromDisk(diskKey)?.let { cached ->
+      readNetworkDurationFromDisk(identity, diskKey)?.let { cached ->
         networkDurationCache[identity] = cached
         return@withContext cached
       }

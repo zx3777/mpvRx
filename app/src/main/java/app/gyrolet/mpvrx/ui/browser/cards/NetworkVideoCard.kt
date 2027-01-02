@@ -168,9 +168,23 @@ fun NetworkVideoCard(
     }
   }
 
-  var probedDurationMs by remember(file.path, connection) { mutableStateOf(0L) }
-  LaunchedEffect(file.path, connection, durationMs, thumbnailAttempted, showDurationField) {
-    if (!showDurationField || durationMs > 0L || probedDurationMs > 0L || !thumbnailAttempted) {
+  var probedDurationMs by remember(file.path, connection) {
+    mutableStateOf(thumbnailRepository.getCachedDurationInMemory(file.path, connection) ?: 0L)
+  }
+  var durationDiskChecked by remember(file.path, connection) { mutableStateOf(probedDurationMs > 0L) }
+  LaunchedEffect(file.path, connection, durationMs, showDurationField) {
+    if (!showDurationField || durationMs > 0L || probedDurationMs > 0L) {
+      durationDiskChecked = true
+      return@LaunchedEffect
+    }
+    val cached = thumbnailRepository.getCachedDurationForNetworkPath(file.path, connection)
+    if (cached != null && cached > 0L) {
+      probedDurationMs = cached
+    }
+    durationDiskChecked = true
+  }
+  LaunchedEffect(file.path, connection, durationMs, durationDiskChecked, thumbnailAttempted, showDurationField) {
+    if (!showDurationField || durationMs > 0L || probedDurationMs > 0L || !durationDiskChecked || !thumbnailAttempted) {
       return@LaunchedEffect
     }
     val resolved =
