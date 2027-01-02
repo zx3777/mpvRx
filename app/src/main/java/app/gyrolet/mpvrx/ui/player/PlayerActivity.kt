@@ -1941,9 +1941,14 @@ open class PlayerActivity :
           ),
           viewModel.playerPresentation,
           viewModel.isAudioOnly,
-          combine(PlaybackSession.propString["vid"], PlaybackSession.propBoolean["vo-configured"], ::Pair),
+          combine(
+            PlaybackSession.propString["vid"],
+            PlaybackSession.propBoolean["vo-configured"],
+            PlaybackSession.colorOverridePending,
+            ::Triple,
+          ),
           videoHiddenForGeneration,
-        ) { (state, statisticsOnSurface), presentation, audioOnly, (_, voConfigured), hiddenGeneration ->
+        ) { (state, statisticsOnSurface), presentation, audioOnly, (_, voConfigured, colorPending), hiddenGeneration ->
           val (generation, phase) = state
           if (presentation == true || (phase != PlaybackPhase.READY && phase != PlaybackPhase.BACKGROUND)) {
             return@combine false
@@ -1955,6 +1960,7 @@ open class PlayerActivity :
           // generation when a live session is only re-presented, so keeping the generation check
           // here would leave the black cover over a real video forever.
           !audioOnly &&
+            !colorPending &&
             (presentation == false || generation != hiddenGeneration) &&
             voConfigured == true &&
             PlaybackSession.state.value.currentItem

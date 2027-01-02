@@ -16,6 +16,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.min
@@ -36,6 +37,10 @@ internal object MatroskaVp9ColorReader {
 
   private const val ID_EBML = 0x1A45DFA3L
   private const val ID_SEGMENT = 0x18538067L
+  private const val ID_SEEK_HEAD = 0x114D9B74L
+  private const val ID_SEEK = 0x4DBBL
+  private const val ID_SEEK_ID = 0x53ABL
+  private const val ID_SEEK_POSITION = 0x53ACL
   private const val ID_CLUSTER = 0x1F43B675L
   private const val ID_TRACKS = 0x1654AE6BL
   private const val ID_TRACK_ENTRY = 0xAEL
@@ -114,16 +119,150 @@ internal object MatroskaVp9ColorReader {
   }
 
   internal fun parseVp9Color(bytes: ByteArray): MkvColorMetadata? {
-    if (bytes.size < 4) return null
-    // Verify EBML magic bytes (0x1A 0x45 0xDF 0xA3).
-    if ((bytes[0].toInt() and 0xFF) != 0x1A ||
-      (bytes[1].toInt() and 0xFF) != 0x45 ||
-      (bytes[2].toInt() and 0xFF) != 0xDF ||
-      (bytes[3].toInt() and 0xFF) != 0xA3
-    ) {
-      return null
+    if (bytes.size < 8) return null
+    if (isEbmlMagic(bytes)) {
+      return scanTopLevel(bytes, 0, bytes.size, depth = 0)
     }
-    return scanTopLevel(bytes, 0, bytes.size, depth = 0)
+    if (isIsoBmffMagic(bytes)) {
+      return parseMp4Color(bytes, 0, bytes.size, depth = 0)
+    }
+    return null
+  }
+
+  private fun isEbmlMagic(bytes: ByteArray): Boolean =
+    bytes.size >= 4 &&
+      (bytes[0].toInt() and 0xFF) == 0x1A &&
+      (bytes[1].toInt() and 0xFF) == 0x45 &&
+      (bytes[2].toInt() and 0xFF) == 0xDF &&
+      (bytes[3].toInt() and 0xFF) == 0xA3
+
+  private fun isIsoBmffMagic(bytes: ByteArray): Boolean =
+    bytes.size >= 8 &&
+      bytes[4] == 'f'.code.toByte() &&
+      bytes[5] == 't'.code.toByte() &&
+      bytes[6] == 'y'.code.toByte() &&
+      bytes[7] == 'p'.code.toByte()
+
+  private fun readBe32(bytes: ByteArray, offset: Int): Long =
+    ((bytes[offset].toLong() and 0xFF) shl 24) or
+      ((bytes[offset + 1].toLong() and 0xFF) shl 16) or
+      ((bytes[offset + 2].toLong() and 0xFF) shl 8) or
+      (bytes[offset + 3].toLong() and 0xFF)
+
+  private fun readBe16(bytes: ByteArray, offset: Int): Int =
+    ((bytes[offset].toInt() and 0xFF) shl 8) or
+      (bytes[offset + 1].toInt() and 0xFF)
+
+  private fun readFourCc(bytes: ByteArray, offset: Int): String =
+    String(bytes, offset, 4, Charsets.ISO_8859_1)
+
+  private fun parseMp4Color(
+    bytes: ByteArray,
+    start: Int,
+    end: Int,
+    depth: Int,
+  ): MkvColorMetadata? {
+    if (depth > MAX_DEPTH + 2) return null
+    var pos = start
+    while (pos <= end - 8) {
+      val size32 = readBe32(bytes, pos)
+      val type = readFourCc(bytes, pos + 4)
+      var headerLen = 8
+      val boxSize: Long =
+        when (size32) {
+          0L -> (end - pos).toLong()
+          1L -> {
+            if (pos + 16 > end) return null
+            headerLen = 16
+            ((readBe32(bytes, pos + 8) shl 32) or readBe32(bytes, pos + 12))
+          }
+          else -> size32
+        }
+      if (boxSize < headerLen) return null
+      val dataStart = pos + headerLen
+      val dataEnd = min(end.toLong(), pos.toLong() + boxSize).toInt()
+      if (dataEnd < dataStart) return null
+
+      when (type) {
+        "moov", "trak", "mdia", "minf", "stbl" -> {
+          parseMp4Color(bytes, dataStart, dataEnd, depth + 1)?.let { return it }
+        }
+        "stsd" -> {
+          // FullBox: 4 bytes version/flags + 4 bytes entry_count
+          if (dataStart + 8 <= dataEnd) {
+            parseMp4StsdEntries(bytes, dataStart + 8, dataEnd, depth + 1)?.let { return it }
+          }
+        }
+        "colr" -> {
+          parseMp4ColrBox(bytes, dataStart, dataEnd)?.let { return it }
+        }
+      }
+      if (dataEnd <= pos) return null
+      pos = dataEnd
+    }
+    return null
+  }
+
+  private fun parseMp4StsdEntries(
+    bytes: ByteArray,
+    start: Int,
+    end: Int,
+    depth: Int,
+  ): MkvColorMetadata? {
+    var pos = start
+    while (pos <= end - 8) {
+      val size32 = readBe32(bytes, pos)
+      val type = readFourCc(bytes, pos + 4)
+      var headerLen = 8
+      val boxSize =
+        when (size32) {
+          0L -> (end - pos).toLong()
+          1L -> {
+            if (pos + 16 > end) return null
+            headerLen = 16
+            ((readBe32(bytes, pos + 8) shl 32) or readBe32(bytes, pos + 12))
+          }
+          else -> size32
+        }
+      if (boxSize < headerLen) return null
+      val dataStart = pos + headerLen
+      val dataEnd = min(end.toLong(), pos.toLong() + boxSize).toInt()
+      // VisualSampleEntry fixed fields = 78 bytes before child boxes (avcC, hvcC, colr, etc.)
+      if (dataStart + 78 <= dataEnd && isLikelyMp4VideoSampleEntry(type)) {
+        parseMp4Color(bytes, dataStart + 78, dataEnd, depth + 1)?.let { return it }
+      }
+      if (dataEnd <= pos) return null
+      pos = dataEnd
+    }
+    return null
+  }
+
+  private fun isLikelyMp4VideoSampleEntry(type: String): Boolean =
+    type in setOf(
+      "avc1", "avc3", "hev1", "hvc1", "vp09", "vp08", "av01", "mp4v",
+      "dvh1", "dvhe", "dav1", "dva1", "dvav", "encv", "apch", "apcn", "apcs", "apco", "ap4h",
+    )
+
+  private fun parseMp4ColrBox(
+    bytes: ByteArray,
+    start: Int,
+    end: Int,
+  ): MkvColorMetadata? {
+    val len = end - start
+    if (len < 10) return null
+    val colourType = readFourCc(bytes, start)
+    if (colourType != "nclx" && colourType != "nclc") return null
+    val primaries = readBe16(bytes, start + 4).takeIf { it > 0 }
+    val transfer = readBe16(bytes, start + 6).takeIf { it > 0 }
+    val matrix = readBe16(bytes, start + 8).takeIf { it > 0 }
+    val range =
+      if (colourType == "nclx" && len >= 11) {
+        if ((bytes[start + 10].toInt() and 0x80) != 0) 2 else 1
+      } else {
+        null
+      }
+    val metadata = MkvColorMetadata(primaries, transfer, matrix, range)
+    return metadata.takeIf { it.hasAnyKnownValue() }
   }
 
   private fun scanTopLevel(
@@ -417,8 +556,164 @@ internal object MatroskaVp9ColorReader {
     runCatching {
       val file = File(path)
       if (!file.isFile || !file.canRead()) return null
-      FileInputStream(file).use { readUpTo(it, MAX_LOCAL_HEADER_BYTES) }
+      val prefix = FileInputStream(file).use { readUpTo(it, MAX_LOCAL_HEADER_BYTES) }
+      if (prefix.size < 8) return prefix
+      // For non-faststart local MP4s where `moov` sits after `mdat` beyond the 1MB prefix,
+      // jump over top-level boxes via RandomAccessFile so `colr` is still found in <1ms.
+      if (isIsoBmffMagic(prefix) && parseMp4Color(prefix, 0, prefix.size, depth = 0) == null) {
+        readLocalMp4MoovBox(file)?.let { return it }
+      }
+      // For local MKVs whose `Tracks` sits after `Cluster` or >1MB attachments, follow SeekHead.
+      if (isEbmlMagic(prefix) && scanTopLevel(prefix, 0, prefix.size, depth = 0) == null) {
+        readLocalMkvTracksViaSeekHead(file, prefix)?.let { return it }
+      }
+      prefix
     }.getOrNull()
+
+  private fun readLocalMp4MoovBox(file: File): ByteArray? =
+    runCatching {
+      RandomAccessFile(file, "r").use { raf ->
+        val fileLen = raf.length()
+        val hdr = ByteArray(16)
+        var pos = 0L
+        var hops = 0
+        while (pos + 8L <= fileLen && hops < 64) {
+          hops++
+          raf.seek(pos)
+          val toRead = min(16L, fileLen - pos).toInt()
+          if (raf.read(hdr, 0, toRead) < 8) return null
+          val size32 = readBe32(hdr, 0)
+          val type = readFourCc(hdr, 4)
+          val boxSize: Long =
+            when (size32) {
+              0L -> fileLen - pos
+              1L -> {
+                if (toRead < 16) return null
+                (readBe32(hdr, 8) shl 32) or readBe32(hdr, 12)
+              }
+              else -> size32
+            }
+          if (boxSize < 8L) return null
+          if (type == "moov") {
+            val readSize = min(boxSize, MAX_LOCAL_HEADER_BYTES.toLong()).toInt()
+            val out = ByteArray(8 + readSize)
+            // Prepend synthetic 8-byte ftyp marker so parseVp9Color routes to parseMp4Color.
+            out[3] = 8
+            out[4] = 'f'.code.toByte()
+            out[5] = 't'.code.toByte()
+            out[6] = 'y'.code.toByte()
+            out[7] = 'p'.code.toByte()
+            raf.seek(pos)
+            var filled = 0
+            while (filled < readSize) {
+              val n = raf.read(out, 8 + filled, readSize - filled)
+              if (n <= 0) break
+              filled += n
+            }
+            return if (filled >= 8) out.copyOf(8 + filled) else null
+          }
+          pos += boxSize
+        }
+        null
+      }
+    }.getOrNull()
+
+  private fun readLocalMkvTracksViaSeekHead(file: File, prefix: ByteArray): ByteArray? =
+    runCatching {
+      val (segmentDataOffset, tracksRelativeOffset) = findTracksSeekOffset(prefix) ?: return null
+      val targetOffset = segmentDataOffset + tracksRelativeOffset
+      if (targetOffset <= 0L || targetOffset >= file.length()) return null
+      RandomAccessFile(file, "r").use { raf ->
+        val readSize = min(256L * 1024L, file.length() - targetOffset).toInt()
+        if (readSize < 16) return null
+        val tracksBytes = ByteArray(readSize)
+        raf.seek(targetOffset)
+        var filled = 0
+        while (filled < readSize) {
+          val n = raf.read(tracksBytes, filled, readSize - filled)
+          if (n <= 0) break
+          filled += n
+        }
+        if (filled < 16) return null
+        // Wrap in minimal EBML (5B) + Segment unknown-size (12B) header so scanTopLevel parses Tracks.
+        val out = ByteArray(17 + filled)
+        out[0] = 0x1A; out[1] = 0x45; out[2] = 0xDF.toByte(); out[3] = 0xA3.toByte(); out[4] = 0x80.toByte()
+        out[5] = 0x18; out[6] = 0x53; out[7] = 0x80.toByte(); out[8] = 0x67
+        out[9] = 0x01; out[10] = 0xFF.toByte(); out[11] = 0xFF.toByte(); out[12] = 0xFF.toByte()
+        out[13] = 0xFF.toByte(); out[14] = 0xFF.toByte(); out[15] = 0xFF.toByte(); out[16] = 0xFF.toByte()
+        System.arraycopy(tracksBytes, 0, out, 17, filled)
+        out
+      }
+    }.getOrNull()
+
+  private fun findTracksSeekOffset(bytes: ByteArray): Pair<Long, Long>? {
+    var pos = 0
+    val end = bytes.size
+    var segmentDataOffset = -1L
+    var segmentEnd = end
+    while (pos <= end - 2) {
+      val header = readElementHeader(bytes, pos, end) ?: return null
+      val dataEnd = header.clampedDataEnd(end)
+      if (dataEnd < header.dataOffset) return null
+      if (header.id == ID_SEGMENT) {
+        segmentDataOffset = header.dataOffset.toLong()
+        segmentEnd = dataEnd
+        break
+      }
+      if (dataEnd <= pos) return null
+      pos = dataEnd
+    }
+    if (segmentDataOffset < 0L) return null
+    pos = segmentDataOffset.toInt()
+    while (pos <= segmentEnd - 2) {
+      val header = readElementHeader(bytes, pos, segmentEnd) ?: return null
+      val dataEnd = header.clampedDataEnd(segmentEnd)
+      if (dataEnd < header.dataOffset) return null
+      when (header.id) {
+        ID_SEEK_HEAD -> {
+          parseSeekHeadForTracks(bytes, header.dataOffset, dataEnd)?.let { rel ->
+            return segmentDataOffset to rel
+          }
+        }
+        ID_CLUSTER -> return null
+      }
+      if (header.unknownSize || dataEnd <= pos) return null
+      pos = dataEnd
+    }
+    return null
+  }
+
+  private fun parseSeekHeadForTracks(bytes: ByteArray, start: Int, end: Int): Long? {
+    var pos = start
+    while (pos <= end - 2) {
+      val header = readElementHeader(bytes, pos, end) ?: return null
+      val dataEnd = header.clampedDataEnd(end)
+      if (dataEnd < header.dataOffset) return null
+      if (header.id == ID_SEEK) {
+        var sPos = header.dataOffset
+        var seekId: Long? = null
+        var seekPosition: Long? = null
+        while (sPos <= dataEnd - 2) {
+          val sh = readElementHeader(bytes, sPos, dataEnd) ?: break
+          val sEnd = sh.clampedDataEnd(dataEnd)
+          if (sEnd < sh.dataOffset) break
+          val sz = sEnd - sh.dataOffset
+          when (sh.id) {
+            ID_SEEK_ID -> seekId = readUnsignedInt(bytes, sh.dataOffset, sz)
+            ID_SEEK_POSITION -> seekPosition = readUnsignedInt(bytes, sh.dataOffset, sz)
+          }
+          if (sh.unknownSize || sEnd <= sPos) break
+          sPos = sEnd
+        }
+        if (seekId == ID_TRACKS && seekPosition != null && seekPosition >= 0L) {
+          return seekPosition
+        }
+      }
+      if (header.unknownSize || dataEnd <= pos) return null
+      pos = dataEnd
+    }
+    return null
+  }
 
   private fun readContentPrefix(
     context: Context,
@@ -466,14 +761,10 @@ internal object MatroskaVp9ColorReader {
       if (read <= 0) break
       out.write(buf, 0, read)
       remaining -= read
-      if (!magicChecked && out.size() >= 4) {
+      if (!magicChecked && out.size() >= 8) {
         magicChecked = true
         val header = out.toByteArray()
-        if ((header[0].toInt() and 0xFF) != 0x1A ||
-          (header[1].toInt() and 0xFF) != 0x45 ||
-          (header[2].toInt() and 0xFF) != 0xDF ||
-          (header[3].toInt() and 0xFF) != 0xA3
-        ) {
+        if (!isEbmlMagic(header) && !isIsoBmffMagic(header)) {
           return ByteArray(0)
         }
       }
