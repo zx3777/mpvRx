@@ -1999,7 +1999,15 @@ open class PlayerActivity :
             applyPlaybackBrightnessPolicy(isAudio = true)
             viewModel.showControls()
           } else if (switched) {
+            videoHiddenForGeneration.value = null
             applyPlaybackBrightnessPolicy(isAudio = false)
+            if (mpvInitialized && ownsPlaybackSession() && player.surfaceBindingEnabled) {
+              if (PlaybackSession.state.value.surfaceAttached) {
+                PlaybackSession.redrawVideoFrame()
+              } else {
+                player.rebindCurrentSurface()
+              }
+            }
           }
           applySystemBarsForPlayback()
           if (switched) setOrientation()
@@ -2035,7 +2043,11 @@ open class PlayerActivity :
    */
   private fun shouldCoverVideoForAudioLoad(sourceIntent: Intent): Boolean =
     isKnownAudioLaunch(sourceIntent) &&
-      !sourceIntent.getBooleanExtra(EXTRA_PLAYER_PRESENTATION_VIDEO, false)
+      !sourceIntent.getBooleanExtra(EXTRA_PLAYER_PRESENTATION_VIDEO, false) &&
+      !(
+        sourceIntent.action == MediaPlaybackService.ACTION_OPEN_PLAYER &&
+          PlaybackSession.state.value.currentItem?.isDefinitelyAudioOnly() == false
+      )
 
   private fun coverVideoForAudioLoad() {
     // Never uncover the outgoing file's last frame while an incoming audio file is being resolved.
@@ -7894,7 +7906,15 @@ open class PlayerActivity :
       Log.e(TAG, "Error entering PiP mode with hidden overlay", e)
     }
 
-    if (!enterPipModeSmoothly()) exitPipUIMode()
+    if (enterPipModeSmoothly()) {
+      val homeIntent =
+        Intent(Intent.ACTION_MAIN)
+          .addCategory(Intent.CATEGORY_HOME)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      runCatching { startActivity(homeIntent) }
+    } else {
+      exitPipUIMode()
+    }
   }
 
   private fun enterPipModeSmoothly(): Boolean {

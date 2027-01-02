@@ -4910,7 +4910,10 @@ object PlaybackSession : MPVLib.EventObserver {
     val selected = MPVLib.getPropertyString("vid")?.toIntOrNull()
     if (selected == null || selected <= 0) return false
     val paused = MPVLib.getPropertyBoolean("pause") ?: desiredPaused
-    if (!paused) return surfaceLost
+    // Suspend the video track on Surface loss (vid=no) instead of keeping it decoding through
+    // vo=null + hwdec=no + skipframe, which causes mid-GOP corruption on low-res videos and
+    // MediaCodec stalls/black screens on 4K videos when returning from background audio.
+    if (!paused) return false
     if (!surfaceLost) return true // Keep the existing paused Surface-to-Surface handoff behavior.
 
     // Preserve the first captured paused picture across a failed/retried Surface bind rather

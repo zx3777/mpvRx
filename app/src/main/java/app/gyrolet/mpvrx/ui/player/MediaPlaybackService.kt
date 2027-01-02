@@ -613,7 +613,7 @@ class MediaPlaybackService :
   private var quietNotificationPosted = false
   private val audioFocusChangeListener =
     AudioManager.OnAudioFocusChangeListener { change ->
-      if (mpvAccessReleased || handingBackToActivity || audioPreferences.ignoreAudioFocus.get()) {
+      if (mpvAccessReleased || handingBackToActivity || activityForeground || audioPreferences.ignoreAudioFocus.get()) {
         return@OnAudioFocusChangeListener
       }
       when (change) {
