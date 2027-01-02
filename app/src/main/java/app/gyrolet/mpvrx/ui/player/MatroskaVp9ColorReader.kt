@@ -460,11 +460,23 @@ internal object MatroskaVp9ColorReader {
     val out = ByteArrayOutputStream(min(maxBytes, 64 * 1024))
     val buf = ByteArray(16 * 1024)
     var remaining = maxBytes
+    var magicChecked = false
     while (remaining > 0) {
       val read = input.read(buf, 0, min(buf.size, remaining))
       if (read <= 0) break
       out.write(buf, 0, read)
       remaining -= read
+      if (!magicChecked && out.size() >= 4) {
+        magicChecked = true
+        val header = out.toByteArray()
+        if ((header[0].toInt() and 0xFF) != 0x1A ||
+          (header[1].toInt() and 0xFF) != 0x45 ||
+          (header[2].toInt() and 0xFF) != 0xDF ||
+          (header[3].toInt() and 0xFF) != 0xA3
+        ) {
+          return ByteArray(0)
+        }
+      }
     }
     return out.toByteArray()
   }

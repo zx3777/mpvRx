@@ -1005,8 +1005,6 @@ class MPVView(
       // Network seeks wait for data too; the buffering indicator reacts to both.
       "seeking" to MPVLib.MpvFormat.MPV_FORMAT_FLAG,
       "cache-buffering-state" to MPVLib.MpvFormat.MPV_FORMAT_INT64,
-      "demuxer-cache-duration" to MPVLib.MpvFormat.MPV_FORMAT_DOUBLE,
-      "demuxer-cache-time" to MPVLib.MpvFormat.MPV_FORMAT_DOUBLE,
       "demuxer-via-network" to MPVLib.MpvFormat.MPV_FORMAT_FLAG,
       "video-params/aspect" to MPVLib.MpvFormat.MPV_FORMAT_DOUBLE,
       "video-params/w" to MPVLib.MpvFormat.MPV_FORMAT_INT64,

@@ -2304,7 +2304,6 @@ fun PlayerControls(
               ) {
                 val precisePosition by viewModel.precisePosition.collectAsStateWithLifecycle()
                 val invertDuration by playerPreferences.invertDuration.collectAsState()
-                val remaining by PlaybackSession.propFloat["playtime-remaining"].collectAsStateWithLifecycle()
                 val playbackSpeed by PlaybackSession.propFloat["speed"].collectAsStateWithLifecycle()
                 val seekbarStyle by appearancePreferences.seekbarStyle.collectAsState()
                 val useWavySeekbar by playerPreferences.useWavySeekbar.collectAsState()
@@ -2319,11 +2318,23 @@ fun PlayerControls(
                   }
                 val skipSegmentsImmutable = remember(skipSegments) { skipSegments.toImmutableList() }
 
-                // mpv republishes the cache endpoint several times per second during playback. Reading
-                // it at the top of PlayerControls re-ran the whole controls tree (and re-solved its
-                // ConstraintLayout) on every update, even with the controls hidden; keep it here.
-                val demuxerCacheTimeFlow = remember { PlaybackSession.propDouble["demuxer-cache-time"] }
-                val demuxerCacheTime = if (showBufferedRange) demuxerCacheTimeFlow.collectAsState().value else null
+                // Read the cache endpoint on demand while the seekbar is actually mounted instead
+                // of registering a permanent DOUBLE observer in libmpv that keeps firing when hidden.
+                val hasSeekbarDuration = seekbarDuration > 0f
+                val demuxerCacheTime by androidx.compose.runtime.produceState<Double?>(
+                  initialValue = null,
+                  key1 = showBufferedRange,
+                  key2 = hasSeekbarDuration,
+                ) {
+                  if (!showBufferedRange || !hasSeekbarDuration) {
+                    value = null
+                    return@produceState
+                  }
+                  while (true) {
+                    value = withContext(Dispatchers.IO) { PlaybackSession.getPropertyDouble("demuxer-cache-time") }
+                    delay(500L)
+                  }
+                }
                 val currentDemuxerCacheTime =
                   demuxerCacheTime
                     ?.toFloat()
@@ -2338,9 +2349,7 @@ fun PlayerControls(
                   }
                 }
 
-                val effectiveRemaining =
-                  (remaining ?: 0f).takeIf { it > 0f }
-                    ?: (seekbarDuration - displayedSeekbarPosition).coerceAtLeast(0f)
+                val effectiveRemaining = (seekbarDuration - displayedSeekbarPosition).coerceAtLeast(0f)
 
                 val isLiveMedia by viewModel.isLiveMedia.collectAsState()
                 SeekbarWithTimers(

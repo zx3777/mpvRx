@@ -136,7 +136,7 @@ class MediaPlaybackService :
     // a session, which Android shows even from a blocked channel, the user can turn it off.
     private const val QUIET_NOTIFICATION_CHANNEL_ID = "mpvrx_quiet_playback"
     private val LEGACY_NOTIFICATION_CHANNEL_IDS = listOf("mpvrx_media_playback", "mpvrx_playback_channel")
-    private const val PLAYBACK_STATE_SAVE_INTERVAL_MS = 5000L
+    private const val PLAYBACK_STATE_SAVE_INTERVAL_MS = 30_000L
     private const val MEDIA_SESSION_UPDATE_INTERVAL_MS = 1000L
 
     // Scrubbing jumps the position on every step. Jumps republish at most this often, the last one late.
@@ -1000,7 +1000,7 @@ class MediaPlaybackService :
       PlaybackSession.observeProperty("media-title", MPVLib.MpvFormat.MPV_FORMAT_STRING)
       PlaybackSession.observeProperty("metadata/by-key/artist", MPVLib.MpvFormat.MPV_FORMAT_STRING)
       PlaybackSession.observeProperty("metadata/by-key/album", MPVLib.MpvFormat.MPV_FORMAT_STRING)
-      PlaybackSession.observeProperty("time-pos", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+      PlaybackSession.observeProperty("time-pos", MPVLib.MpvFormat.MPV_FORMAT_INT64)
       PlaybackSession.observeProperty("duration", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
       PlaybackSession.observeProperty("speed", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
       PlaybackSession.observeProperty("eof-reached", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
@@ -2863,14 +2863,17 @@ class MediaPlaybackService :
     property: String,
     value: Long,
   ) {
-    if (property == "chapters") {
-      serviceScope.launch {
-        val count = value.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
-        if (nativeChapterCount == count) return@launch
-        nativeChapterCount = count
-        updateMediaSessionPlaybackState()
-        updateNotification()
+    when (property) {
+      "chapters" -> {
+        serviceScope.launch {
+          val count = value.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+          if (nativeChapterCount == count) return@launch
+          nativeChapterCount = count
+          updateMediaSessionPlaybackState()
+          updateNotification()
+        }
       }
+      "time-pos" -> handleTimePosUpdate(value.toDouble())
     }
   }
 
@@ -2964,40 +2967,42 @@ class MediaPlaybackService :
     }
   }
 
+  private fun handleTimePosUpdate(value: Double) {
+    // The position lives in the session only; mpv-android's notification shows no progress.
+    currentPositionSeconds = value.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val currentTime = SystemClock.elapsedRealtime()
+    val updateInterval = MEDIA_SESSION_UPDATE_INTERVAL_MS
+    val elapsedSinceUpdate = (currentTime - lastSessionUpdateTime).coerceAtLeast(0L)
+    val expectedAdvance = elapsedSinceUpdate / 1000.0 * playbackSpeed.coerceAtLeast(0f)
+    val positionJump = abs(currentPositionSeconds - lastPublishedPositionSeconds) > expectedAdvance + 3.0
+    if (positionJump && elapsedSinceUpdate < POSITION_JUMP_PUBLISH_INTERVAL_MS) {
+      // A scrub jumps on every step. Republishing each jump rebuilt the MediaSession state on
+      // the main thread many times a second, right while the finger moved.
+      schedulePositionJumpPublish(POSITION_JUMP_PUBLISH_INTERVAL_MS - elapsedSinceUpdate)
+      return
+    }
+    if (elapsedSinceUpdate >= updateInterval || positionJump) {
+      positionJumpPublishJob?.cancel()
+      positionJumpPublishJob = null
+      lastSessionUpdateTime = currentTime
+      lastPublishedPositionSeconds = currentPositionSeconds
+      // Android 13+ draws Media-style progress from the MediaSession and advances it itself.
+      // Republishing every second repeated binder calls on the main thread during playback,
+      // so there it only happens when the system's estimate has drifted.
+      val republish = positionJump || !systemAdvancesMediaPosition() || sessionPositionDrifted(currentTime)
+      serviceScope.launch {
+        schedulePlaybackStateSave()
+        if (republish) updateMediaSessionPlaybackState()
+      }
+    }
+  }
+
   override fun eventProperty(
     property: String,
     value: Double,
   ) {
     when (property) {
-      "time-pos" -> {
-        // The position lives in the session only; mpv-android's notification shows no progress.
-        currentPositionSeconds = value.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
-        val currentTime = SystemClock.elapsedRealtime()
-        val updateInterval = MEDIA_SESSION_UPDATE_INTERVAL_MS
-        val elapsedSinceUpdate = (currentTime - lastSessionUpdateTime).coerceAtLeast(0L)
-        val expectedAdvance = elapsedSinceUpdate / 1000.0 * playbackSpeed.coerceAtLeast(0f)
-        val positionJump = abs(currentPositionSeconds - lastPublishedPositionSeconds) > expectedAdvance + 3.0
-        if (positionJump && elapsedSinceUpdate < POSITION_JUMP_PUBLISH_INTERVAL_MS) {
-          // A scrub jumps on every step. Republishing each jump rebuilt the MediaSession state on
-          // the main thread many times a second, right while the finger moved.
-          schedulePositionJumpPublish(POSITION_JUMP_PUBLISH_INTERVAL_MS - elapsedSinceUpdate)
-          return
-        }
-        if (elapsedSinceUpdate >= updateInterval || positionJump) {
-          positionJumpPublishJob?.cancel()
-          positionJumpPublishJob = null
-          lastSessionUpdateTime = currentTime
-          lastPublishedPositionSeconds = currentPositionSeconds
-          // Android 13+ draws Media-style progress from the MediaSession and advances it itself.
-          // Republishing every second repeated binder calls on the main thread during playback,
-          // so there it only happens when the system's estimate has drifted.
-          val republish = positionJump || !systemAdvancesMediaPosition() || sessionPositionDrifted(currentTime)
-          serviceScope.launch {
-            schedulePlaybackStateSave()
-            if (republish) updateMediaSessionPlaybackState()
-          }
-        }
-      }
+      "time-pos" -> handleTimePosUpdate(value)
       "duration" -> {
         serviceScope.launch {
           val resolvedDuration = value.takeIf { it.isFinite() && it > 0.0 } ?: 0.0

@@ -24,6 +24,10 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun DialoguePanel(player: PlayerViewModel, file: File?, close: () -> Unit) {
+  androidx.compose.runtime.DisposableEffect(player) {
+    player.setDialoguePanelOpen(true)
+    onDispose { player.setDialoguePanelOpen(false) }
+  }
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val prefs = remember { context.getSharedPreferences("tinyasr", 0) }

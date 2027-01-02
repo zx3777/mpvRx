@@ -14,12 +14,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import app.gyrolet.mpvrx.ui.player.BufferingReason
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.PlaybackSessionState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** A wait must last this long before the spinner appears, so quick seeks and fast opens never flash it. */
 private const val BUFFERING_SHOW_DELAY_MS = 250L
@@ -103,8 +106,16 @@ internal fun rememberBufferingState(
   val isCacheStall = phase == BufferingPhase.CACHE
   val cacheBufferingState =
     if (isCacheStall) PlaybackSession.propInt["cache-buffering-state"].collectAsState().value else null
-  val demuxerCacheDuration =
-    if (isCacheStall) PlaybackSession.propDouble["demuxer-cache-duration"].collectAsState().value else null
+  val demuxerCacheDuration by produceState<Double?>(initialValue = null, key1 = isCacheStall) {
+    if (!isCacheStall) {
+      value = null
+      return@produceState
+    }
+    while (true) {
+      value = withContext(Dispatchers.IO) { PlaybackSession.getPropertyDouble("demuxer-cache-duration") }
+      delay(500L)
+    }
+  }
 
   return BufferingState(
     visible = visible,

@@ -469,6 +469,8 @@ object PlaybackSession : MPVLib.EventObserver {
   private var pendingFallbackRangeSuffix: String = ""
   private var pendingRangeOnlySpec: String? = null
   private var mkvColorApplied = false
+  @Volatile private var preAppliedMkvColorGeneration: Long = 0L
+  @Volatile private var preAppliedMkvColorSpec: String? = null
   @Volatile private var networkCueApplied = false
 
   @Volatile private var pendingAsyncStopJob: Job? = null
@@ -1994,6 +1996,8 @@ object PlaybackSession : MPVLib.EventObserver {
     osdOverlayAttachedState.value = false
     preferredHwdecForDolbyVisionGuard = null
     downgradedHwdecForDolbyVisionGuard = null
+    preAppliedMkvColorGeneration = 0L
+    preAppliedMkvColorSpec = null
     managesUserScripts = false
     loadedUserScripts.clear()
     loadedUserScriptsLocation = null
@@ -2383,6 +2387,45 @@ object PlaybackSession : MPVLib.EventObserver {
         item
       }
     val cueSheet = cueSheetFor(item)
+    // Probe MKV/WebM container Colour metadata OUTSIDE nativeLock before loadfile so the
+    // @mkvcolor filter can be attached atomically as a per-file loadfile option (eliminating
+    // initial and resume-seek color flashes). Using an async Deferred + await guarantees a true
+    // 150 ms cap even on slow network streams, and reuses the in-flight Deferred on timeout.
+    val preColorDeferred: Deferred<MatroskaVp9ColorReader.MkvColorMetadata?>? =
+      if (loadItem.audiobook == null &&
+        !loadItem.isDefinitelyAudioOnly() &&
+        !MpvConfigOverridePolicy.shouldSuppress(arrayOf("vf", "add", "@mkvcolor:format")) &&
+        looksLikeMatroskaUri(resolved.uri, loadItem.originalUri)
+      ) {
+        val ctx = applicationContext
+        val uriForRead = resolved.uri
+        val origUri = loadItem.originalUri
+        networkCueScope.async {
+          runCatching { MatroskaVp9ColorReader.read(ctx, uriForRead, origUri) }.getOrNull()
+        }
+      } else {
+        null
+      }
+    var preReadMkvColorCompleted = false
+    val preReadMkvColor: MatroskaVp9ColorReader.MkvColorMetadata? =
+      if (preColorDeferred != null) {
+        runCatching {
+          kotlinx.coroutines.runBlocking {
+            var result: MatroskaVp9ColorReader.MkvColorMetadata? = null
+            val finishedInTime =
+              kotlinx.coroutines.withTimeoutOrNull(150L) {
+                result = preColorDeferred.await()
+                true
+              } == true
+            preReadMkvColorCompleted = finishedInTime
+            result
+          }
+        }.getOrNull()
+      } else {
+        null
+      }
+    val pendingColorDeferred = preColorDeferred?.takeIf { !preReadMkvColorCompleted }
+
     return try {
       var previous: NetworkStreamRegistration? = null
       var previousAuxiliary = emptyList<NetworkStreamRegistration>()
@@ -2398,6 +2441,9 @@ object PlaybackSession : MPVLib.EventObserver {
               flattenEditions = flattenEditions,
               startWhenLoaded = startWhenLoaded,
               cueSheet = cueSheet,
+              preReadMkvColor = preReadMkvColor,
+              preReadMkvColorCompleted = preReadMkvColorCompleted,
+              pendingMkvColorDeferred = pendingColorDeferred,
             )
           if (generation >= 0L) {
             previous = activeNetworkStream
@@ -2410,6 +2456,7 @@ object PlaybackSession : MPVLib.EventObserver {
       }
       val generation = commit?.invoke(performCommit) ?: performCommit()
       if (generation < 0L) {
+        pendingColorDeferred?.cancel()
         resolved.registration?.let(::releaseNetworkStream)
         generation
       } else {
@@ -2421,6 +2468,7 @@ object PlaybackSession : MPVLib.EventObserver {
         generation
       }
     } catch (error: Throwable) {
+      pendingColorDeferred?.cancel()
       resolved.registration?.let(::releaseNetworkStream)
       throw error
     }
@@ -2469,6 +2517,9 @@ object PlaybackSession : MPVLib.EventObserver {
     flattenEditions: Boolean = false,
     startWhenLoaded: Boolean = false,
     cueSheet: File? = null,
+    preReadMkvColor: MatroskaVp9ColorReader.MkvColorMetadata? = null,
+    preReadMkvColorCompleted: Boolean = false,
+    pendingMkvColorDeferred: Deferred<MatroskaVp9ColorReader.MkvColorMetadata?>? = null,
   ): Long {
     val smbPath =
       item?.networkSource?.let { source ->
@@ -2491,6 +2542,9 @@ object PlaybackSession : MPVLib.EventObserver {
           null
         }
       }
+    val preAppliedColorSpec =
+      preReadMkvColor?.takeIf { it.hasColorSpaceValue() }?.toVfFormatSpec()
+
     return withCore(default = -1L) {
       if (_state.value.phase == PlaybackPhase.STOPPING) return@withCore -1L
       applyStreamingOptionsLocked(playableUri)
@@ -2636,11 +2690,34 @@ object PlaybackSession : MPVLib.EventObserver {
         MPVLib.setPropertyString("android-keep-video-frame", if (keepFrame) "yes" else "no")
       }
 
+      // Clear any previous file's global @mkvcolor filter before issuing loadfile so it never
+      // collides with or gets stripped from the incoming file's per-file vf-append option.
+      clearMkvColorFilterLocked()
+      if (preAppliedColorSpec != null) {
+        preAppliedMkvColorGeneration = generation
+        preAppliedMkvColorSpec = preAppliedColorSpec
+        Log.i(TAG, "Pre-applied MKV color override via loadfile: $preAppliedColorSpec")
+      } else {
+        preAppliedMkvColorGeneration = 0L
+        preAppliedMkvColorSpec = null
+        if (preReadMkvColorCompleted) {
+          mkvColorPrefetchGeneration = generation
+          mkvColorPrefetchResult = generation to preReadMkvColor
+        } else if (pendingMkvColorDeferred != null) {
+          mkvColorPrefetchGeneration = generation
+          mkvColorPrefetchDeferred = pendingMkvColorDeferred
+        }
+      }
+
       // loadfile closes the outgoing decoder and applies the incoming file's vid option.
       // A separate vid=no write tears down the outgoing picture ahead of the replacement.
       val loadOptions =
         buildList {
           appFileMediaTitle?.let { add("force-media-title=%${it.toByteArray(Charsets.UTF_8).size}%$it") }
+          preAppliedColorSpec?.let { spec ->
+            val vfEntry = "@mkvcolor:$spec"
+            add("vf-append=%${vfEntry.toByteArray(Charsets.UTF_8).size}%$vfEntry")
+          }
           if (!continuesCrossfade) add("pause=yes")
           add(
             if (selectVideoForNewFile &&
@@ -4236,8 +4313,16 @@ object PlaybackSession : MPVLib.EventObserver {
               beginSessionBatteryMeasurementLocked(_state.value.generation)
               applyAutoEqLocked()
               applyCrossfadeLocked()
-              clearMkvColorFilterLocked()
-              prefetchMkvColorLocked(_state.value.currentItem, _state.value.generation)
+              val currentGen = _state.value.generation
+              if (preAppliedMkvColorGeneration != currentGen) {
+                val keepPrefetched =
+                  mkvColorPrefetchGeneration == currentGen &&
+                    (mkvColorPrefetchResult?.first == currentGen || mkvColorPrefetchDeferred != null)
+                if (!keepPrefetched) {
+                  clearMkvColorFilterLocked()
+                  prefetchMkvColorLocked(_state.value.currentItem, currentGen)
+                }
+              }
             }
             if (supersededStopGeneration != 0L && _state.value.generation > supersededStopGeneration) {
               // libmpv normally delivers the old STOP END_FILE before START_FILE for the replacement.
@@ -4453,7 +4538,7 @@ object PlaybackSession : MPVLib.EventObserver {
             shutdownPositionRestore =
               current.currentItem?.let { item ->
                 val position =
-                  propDouble.cachedValue("time-pos")?.takeIf {
+                  (propDouble.cachedValue("time-pos") ?: propLong.cachedValue("time-pos")?.toDouble())?.takeIf {
                     it.isFinite() &&
                       it >= 0.0 &&
                       loadedGeneration == current.generation &&
@@ -5173,6 +5258,8 @@ object PlaybackSession : MPVLib.EventObserver {
     pendingFallbackColorGeneration = 0L
     pendingFallbackRangeSuffix = ""
     pendingRangeOnlySpec = null
+    preAppliedMkvColorGeneration = 0L
+    preAppliedMkvColorSpec = null
     if (!mkvColorApplied) return
     mkvColorApplied = false
     val removal = arrayOf("vf", "remove", "@mkvcolor")
@@ -5295,6 +5382,7 @@ object PlaybackSession : MPVLib.EventObserver {
     pendingFallbackColorGeneration = 0L
     pendingFallbackRangeSuffix = ""
     pendingRangeOnlySpec = null
+    if (preAppliedMkvColorGeneration == generation && preAppliedMkvColorSpec != null) return
     if (item == null || item.audiobook != null || item.isDefinitelyAudioOnly()) return
     val addProbe = arrayOf("vf", "add", "@mkvcolor:format")
     if (MpvConfigOverridePolicy.shouldSuppress(addProbe)) return

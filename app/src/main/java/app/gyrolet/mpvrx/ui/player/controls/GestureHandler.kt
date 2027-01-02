@@ -201,7 +201,6 @@ fun GestureHandler(
       viewModel.sheetShown.value != Sheets.None
   val paused by PlaybackSession.propBoolean["pause"].collectAsState()
   val duration by PlaybackSession.propInt["duration"].collectAsState()
-  val position by PlaybackSession.propInt["time-pos"].collectAsState()
   val playbackSpeed by PlaybackSession.propFloat["speed"].collectAsState()
   val statisticsPage by PlaybackSession.visibleStatisticsPage.collectAsState()
   val statisticsScrolling = statisticsPage in PlaybackSession.scrollableStatisticsPages
@@ -1783,7 +1782,7 @@ fun GestureHandler(
                         // Follow the same high precision clock that drives the seekbar.
                         initialVideoPosition = viewModel.precisePosition.value
                           .takeIf { it.isFinite() && it >= 0f }
-                          ?: position?.toFloat()
+                          ?: PlaybackSession.propInt["time-pos"].value?.toFloat()
                           ?: 0f
                         // Measure from here, so the thumb starts where playback is instead of
                         // jumping by the distance it took to recognise the swipe.

@@ -131,7 +131,7 @@ class App :
     // Was 3 minutes, shorter than a normal folder browse-through. Every open inside that window
     // paid a full core rebuild: initOptions() plus MPVLib.init() (mpv.conf + Lua scripts).
     private const val IDLE_MPV_CORE_GRACE_MS = 20L * 60L * 1000L
-    private const val WATCH_STATS_INTERVAL_MS = 15_000L
+    private const val WATCH_STATS_INTERVAL_MS = 60_000L
   }
 
   override fun attachBaseContext(base: android.content.Context) {

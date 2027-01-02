@@ -1493,6 +1493,12 @@ class PlayerViewModel(
     }
   }
 
+  private val _dialoguePanelOpen = MutableStateFlow(false)
+
+  internal fun setDialoguePanelOpen(open: Boolean) {
+    _dialoguePanelOpen.value = open
+  }
+
   fun setMediaScopeTab(tab: app.gyrolet.mpvrx.ui.player.scopes.MediaScopeTab) {
     _mediaScopesUiState.update { it.copy(tab = tab) }
   }
@@ -3005,6 +3011,42 @@ class PlayerViewModel(
           if (hostedInBrowser && !mpvCoreReadyState.value) mpvCoreReadyState.first { it } else delay(250L)
           continue
         }
+        val needsPositionPolling =
+          controlsVisibleForPolling ||
+            seekBarVisibleForPolling ||
+            _controlsShown.value ||
+            _seekBarShown.value ||
+            panelShown.value != Panels.None ||
+            sheetShown.value != Sheets.None ||
+            isAudioOnly.value ||
+            _skipSegments.value.isNotEmpty() ||
+            _mediaScopesUiState.value.overlayVisible ||
+            _dialoguePanelOpen.value ||
+            playerPreferences.persistentStatusEnabled.get()
+        if (!needsPositionPolling) {
+          kotlinx.coroutines.flow.combine(
+            kotlinx.coroutines.flow.combine(
+              _controlsShown,
+              _seekBarShown,
+              panelShown,
+              sheetShown,
+              isAudioOnly,
+            ) { controls, seekBar, panel, sheet, audioOnly ->
+              controls || seekBar || panel != Panels.None || sheet != Sheets.None || audioOnly
+            },
+            kotlinx.coroutines.flow.combine(
+              _skipSegments,
+              _mediaScopesUiState,
+              _dialoguePanelOpen,
+              playerPreferences.persistentStatusEnabled.changes(),
+            ) { segments, scopes, dialogueOpen, persistentStatus ->
+              segments.isNotEmpty() || scopes.overlayVisible || dialogueOpen || persistentStatus
+            },
+          ) { uiActive, featureActive ->
+            uiActive || featureActive
+          }.first { it }
+          continue
+        }
         runCatching {
           val time = PlaybackSession.getPropertyDouble("time-pos")
           if (time != null) {
@@ -3041,6 +3083,10 @@ class PlayerViewModel(
     // which would otherwise manifest as dropped frames and accelerated battery drain.
     viewModelScope.launch(playbackStateDispatcher) {
       while (isActive) {
+        if (!_isAmbientEnabled.value) {
+          _isAmbientEnabled.first { it }
+          continue
+        }
         if (mpvCoreReadyState.value && paused == false) {
           val newHeadroom = ThermalMonitor.getHeadroom(appContext)
           if (kotlin.math.abs(newHeadroom - thermalHeadroom) > 0.08f) {
@@ -3597,7 +3643,13 @@ class PlayerViewModel(
             // Like mpv-android's time-pos observer: a seek reaches the UI now, not on the next poll.
             val phase = PlaybackSession.state.value.phase
             if (phase == PlaybackPhase.READY || phase == PlaybackPhase.BACKGROUND) {
-              PlaybackSession.getPropertyDouble("time-pos")?.let(::publishPrecisePosition)
+              val precise =
+                if (controlsVisibleForPolling || seekBarVisibleForPolling || _controlsShown.value || _seekBarShown.value) {
+                  PlaybackSession.getPropertyDouble("time-pos")
+                } else {
+                  it?.toDouble()
+                }
+              precise?.let(::publishPrecisePosition)
             }
           }
         }
