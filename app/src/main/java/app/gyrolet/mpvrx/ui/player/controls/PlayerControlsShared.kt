@@ -1,4 +1,4 @@
-/*
+﻿/*
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * This program is free software: you can redistribute it and/or modify
@@ -351,7 +351,7 @@ fun RenderPlayerButton(
             )
             viewModel.getPlaylistInfo()?.let { playlistInfo ->
               Text(
-                " • $playlistInfo",
+                " 鈥?$playlistInfo",
                 maxLines = 1,
                 overflow = TextOverflow.Visible,
                 style = MaterialTheme.typography.bodySmall,
@@ -417,7 +417,7 @@ fun RenderPlayerButton(
               )
               viewModel.getPlaylistInfo()?.let { playlistInfo ->
                 Text(
-                  " • $playlistInfo",
+                  " 鈥?$playlistInfo",
                   maxLines = 1,
                   overflow = TextOverflow.Visible,
                   style = MaterialTheme.typography.bodySmall,
@@ -660,7 +660,7 @@ fun RenderPlayerButton(
                       androidx.compose.ui.res.stringResource(
                         app.gyrolet.mpvrx.R.string.ui_previous_frame,
                       ),
-                    tint = LocalContentColor.current,
+                    tint = androidx.compose.material3.LocalContentColor.current,
                     modifier = Modifier.size(PlayerLiquidTokens.IconSize),
                   )
                 }
@@ -687,7 +687,7 @@ fun RenderPlayerButton(
                       androidx.compose.ui.res.stringResource(
                         app.gyrolet.mpvrx.R.string.ui_next_frame,
                       ),
-                    tint = LocalContentColor.current,
+                    tint = androidx.compose.material3.LocalContentColor.current,
                     modifier = Modifier.size(PlayerLiquidTokens.IconSize),
                   )
                 }
@@ -1787,7 +1787,7 @@ fun RenderPlayerButton(
                 modifier = Modifier.size(18.dp),
               )
               Text(
-                text = "${stat.time} • ${stat.network}",
+                text = "${stat.time} 鈥?${stat.network}",
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
@@ -1844,7 +1844,7 @@ fun RenderPlayerButton(
                   modifier = Modifier.size(18.dp),
                 )
                 Text(
-                  text = "${stat.time} • ${stat.network}",
+                  text = "${stat.time} 鈥?${stat.network}",
                   color = MaterialTheme.colorScheme.primary,
                   style = MaterialTheme.typography.bodySmall,
                   maxLines = 1,
@@ -1945,9 +1945,9 @@ internal fun readBatterySnapshot(context: Context): BatterySnapshot {
       ?.div(10f)
   val tempText =
     if (tempCelsius != null) {
-      String.format("%.1f°C", tempCelsius)
+      String.format("%.1f掳C", tempCelsius)
     } else {
-      "--°C"
+      "--掳C"
     }
 
   return BatterySnapshot(
