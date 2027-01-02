@@ -1052,13 +1052,7 @@ private fun PlaylistVideoListContent(
     ->
     val playbackInfo = swipePlaybackInfo[item.video.path]
     val displayVideo = playbackInfo?.video ?: item.video
-    val sourceLabel =
-      when {
-        isM3uPlaylist -> null
-        item.protocol != null -> item.protocol.displayName
-        item.isNetwork -> stringResource(R.string.playlist_source_network)
-        else -> stringResource(R.string.playlist_source_local)
-      }
+    val sourceLabel: String? = null
     val location = item.displayLocation().takeIf { showLocation && it.isNotBlank() }
     val thumbnailClick = {
       if (tapThumbnailToSelect) selectionManager.toggleFromUser(item) else onVideoItemClick(item)

@@ -237,7 +237,7 @@ fun NetworkVideoCard(
           val gridMetaText =
             buildList {
               if (file.size > 0) add(formatCardFileSize(file.size))
-              if (file.lastModified > 0) add(formatCardDate(file.lastModified))
+              if (file.lastModified > 0) add(formatCardDateOnly(file.lastModified))
             }.joinToString(" / ")
           if (gridMetaText.isNotEmpty()) {
             Spacer(modifier = Modifier.height(2.dp))
@@ -322,7 +322,7 @@ fun NetworkVideoCard(
             val listMetaText =
               buildList {
                 if (file.size > 0) add(formatCardFileSize(file.size))
-                if (file.lastModified > 0) add(formatCardDate(file.lastModified))
+                if (file.lastModified > 0) add(formatCardDateOnly(file.lastModified))
               }.joinToString(" / ")
             if (extLabel != null || listMetaText.isNotEmpty()) {
               Spacer(modifier = Modifier.height(3.dp))

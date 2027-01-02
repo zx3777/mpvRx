@@ -37,5 +37,12 @@ internal fun formatCardFileSize(bytes: Long): String =
 private val CARD_DATE_FORMATTER: DateTimeFormatter =
   DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm:ss").withZone(ZoneId.systemDefault())
 
+private val CARD_DATE_ONLY_FORMATTER: DateTimeFormatter =
+  DateTimeFormatter.ofPattern("yyyy/MM/dd").withZone(ZoneId.systemDefault())
+
 /** [timestamp] is milliseconds since the epoch, as carried by `NetworkFile.lastModified`. */
 internal fun formatCardDate(timestamp: Long): String = CARD_DATE_FORMATTER.format(Instant.ofEpochMilli(timestamp))
+
+/** Date-only variant (`yyyy/MM/dd`) for network video cards where time-of-day overflows. */
+internal fun formatCardDateOnly(timestamp: Long): String =
+  CARD_DATE_ONLY_FORMATTER.format(Instant.ofEpochMilli(timestamp))

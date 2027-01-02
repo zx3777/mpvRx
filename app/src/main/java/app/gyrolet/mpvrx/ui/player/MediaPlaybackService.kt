@@ -1365,10 +1365,12 @@ class MediaPlaybackService :
         mediaDurationSeconds =
           it
       }
-      PlaybackSession.getPropertyDouble("time-pos")?.takeIf { it.isFinite() && it >= 0.0 }?.let {
-        currentPositionSeconds =
-          it
-      }
+      (PlaybackSession.cachedLoadedPositionSeconds(mediaIdentifier) ?: PlaybackSession.getPropertyDouble("time-pos"))
+        ?.takeIf { it.isFinite() && it >= 0.0 }
+        ?.let {
+          currentPositionSeconds =
+            it
+        }
     }
   }
 

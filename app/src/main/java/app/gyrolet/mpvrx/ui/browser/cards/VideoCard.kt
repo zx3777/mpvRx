@@ -327,7 +327,7 @@ fun VideoCard(
   val showSelectionBadge = isSelected || selectionContainerColor.alpha > 0.001f
   // Keep watched thumbnails in full color; progress is shown via the pie indicator beside the title.
   val thumbnailColorFilter: androidx.compose.ui.graphics.ColorFilter? = null
-  val pieProgress = if (isWatched) 1f else (progressPercentage ?: 0f).coerceIn(0f, 1f)
+  val pieProgress = (progressPercentage ?: 0f).coerceIn(0f, 1f)
 
   // Hold the last displayed thumbnail for this file across grid/list size changes.
   // Repository memory remains the source of truth for new requests.
@@ -624,7 +624,7 @@ fun VideoCard(
             )
             if (showGridPie) {
               Spacer(modifier = Modifier.width(6.dp))
-              VideoProgressPieIndicator(progress = pieProgress, size = 18.dp)
+              VideoProgressPieIndicator(progress = pieProgress, isWatched = isWatched, size = 18.dp)
             }
             titleAction?.invoke()
           }
@@ -913,7 +913,7 @@ fun VideoCard(
               )
               if (!video.isAudio && showProgressBar) {
                 Spacer(modifier = Modifier.width(8.dp))
-                VideoProgressPieIndicator(progress = pieProgress, size = 20.dp)
+                VideoProgressPieIndicator(progress = pieProgress, isWatched = isWatched, size = 20.dp)
               }
               titleAction?.invoke()
             }

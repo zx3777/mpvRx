@@ -251,20 +251,14 @@ fun PlaylistCard(
       playlist.isM3uPlaylist -> stringResource(R.string.playlist_m3u_badge)
       else -> null
     }
-  val localSourceLabel = stringResource(R.string.playlist_source_local)
-  val sourceSummary =
-    when {
-      typeBadge != null -> typeBadge
-      sources.isNotEmpty() ->
-        sources
-          .map { it?.displayName ?: localSourceLabel }
-          .distinct()
-          .joinToString(" + ")
-      else -> localSourceLabel
-    }
   val playlistLabel = stringResource(R.string.ui_playlist)
   val recentlyVisitedSubtitle = stringResource(R.string.playlist_recently_visited_subtitle)
-  val metadata = if (isRecentlyVisited) recentlyVisitedSubtitle else "$sourceSummary · $playlistLabel"
+  val metadata =
+    when {
+      isRecentlyVisited -> recentlyVisitedSubtitle
+      typeBadge != null -> "$typeBadge · $playlistLabel"
+      else -> playlistLabel
+    }
   val thumbnailBitmap =
     remember(resolvedThumbnail, showThumbnails) { resolvedThumbnail?.takeIf { showThumbnails }?.asImageBitmap() }
   val secondThumbnailBitmap =
@@ -316,61 +310,49 @@ fun PlaylistCard(
       lastModified = playlist.updatedAt / 1000,
     )
 
-  // Keep the richer source chips in list mode where there is room for them.
-  val customChipRenderer: @Composable () -> Unit = {
-    val materialTheme = MaterialTheme.colorScheme
-    if (playlist.isZipPlaylist) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        SourceChip(
-          label = stringResource(R.string.playlist_zip_read_only),
-          color = materialTheme.primaryContainer,
-          modifier = Modifier.weight(1f, fill = false),
-        )
-        SourceChip(
-          label = localSourceLabel,
-          color = sourceChipColor(null),
-          modifier = Modifier.weight(1f, fill = false),
-        )
-      }
-    } else if (typeBadge != null) {
-      val (chipColor, chipBgColor) =
-        if (playlist.isM3uPlaylist) {
-          Pair(materialTheme.tertiary, materialTheme.tertiaryContainer)
-        } else {
-          Pair(materialTheme.primary, materialTheme.primaryContainer)
-        }
+  val hasCustomChipContent =
+    playlist.isZipPlaylist || typeBadge != null || (showLocation && sourceLocation.isNotBlank())
+  val customChipRenderer: (@Composable () -> Unit)? =
+    if (hasCustomChipContent) {
+      {
+        val materialTheme = MaterialTheme.colorScheme
+        if (playlist.isZipPlaylist) {
+          SourceChip(
+            label = stringResource(R.string.playlist_zip_read_only),
+            color = materialTheme.primaryContainer,
+          )
+        } else if (typeBadge != null) {
+          val (chipColor, chipBgColor) =
+            if (playlist.isM3uPlaylist) {
+              Pair(materialTheme.tertiary, materialTheme.tertiaryContainer)
+            } else {
+              Pair(materialTheme.primary, materialTheme.primaryContainer)
+            }
 
-      Text(
-        text = typeBadge,
-        style = MaterialTheme.typography.labelSmall,
-        modifier =
-          Modifier
-            .background(chipBgColor, AppShapeScale.small)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        color = chipColor,
-      )
-    } else {
-      sources.forEach { protocol ->
-        SourceChip(
-          label = protocol?.displayName ?: "Local",
-          color = sourceChipColor(protocol),
-        )
+          Text(
+            text = typeBadge,
+            style = MaterialTheme.typography.labelSmall,
+            modifier =
+              Modifier
+                .background(chipBgColor, AppShapeScale.small)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            color = chipColor,
+          )
+        }
+        if (showLocation && sourceLocation.isNotBlank()) {
+          Text(
+            text = sourceLocation,
+            modifier = Modifier.fillMaxWidth(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
       }
+    } else {
+      null
     }
-    if (showLocation && sourceLocation.isNotBlank()) {
-      Text(
-        text = sourceLocation,
-        modifier = Modifier.fillMaxWidth(),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
-  }
 
   FolderCard(
     folder = folderModel,

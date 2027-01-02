@@ -61,6 +61,7 @@ class FtpClient(
       }
 
       val directory = NetworkPath.from(path)
+      val isServerRoot = remotePath(directory) == "/"
       listDirectory(client, directory).mapNotNull { file ->
         val name = file.name.takeUnless { it == "." || it == ".." } ?: return@mapNotNull null
         runCatching {
@@ -70,7 +71,7 @@ class FtpClient(
             path = filePath.value,
             isDirectory = file.isDirectory,
             size = if (file.isDirectory) 0L else file.size,
-            lastModified = file.timestamp?.timeInMillis ?: 0,
+            lastModified = if (isServerRoot && file.isDirectory) 0L else (file.timestamp?.timeInMillis ?: 0L),
             mimeType = if (!file.isDirectory) NetworkMimeTypes.forFileName(name) else null,
           )
         }.getOrNull()

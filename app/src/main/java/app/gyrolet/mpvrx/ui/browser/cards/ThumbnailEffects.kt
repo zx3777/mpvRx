@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 
 /** Watched videos keep their thumbnail but lose its colour, so unwatched ones stand out. */
@@ -39,23 +40,29 @@ internal val WatchedThumbnailFilter = ColorFilter.colorMatrix(ColorMatrix().appl
 
 /**
  * Compact pie-chart playback progress indicator shown beside video titles.
- * 0% renders an empty circular outline, partial progress fills a clockwise pie wedge from
- * 12 o'clock, and 100% (watched) renders a solid filled circle.
+ * 0% renders an empty circular outline and partial progress fills a clockwise pie wedge from
+ * 12 o'clock. Once a video has completed at least one playthrough ([isWatched]), the indicator
+ * clears back to empty and shifts to a dimmed palette for all subsequent replays.
  */
 @Composable
 internal fun VideoProgressPieIndicator(
   progress: Float,
   modifier: Modifier = Modifier,
+  isWatched: Boolean = false,
   size: Dp = 20.dp,
   activeColor: Color = MaterialTheme.colorScheme.primary,
   inactiveColor: Color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
 ) {
   val clamped = progress.coerceIn(0f, 1f)
+  val dimmedColor =
+    lerp(activeColor, MaterialTheme.colorScheme.onSurfaceVariant, 0.55f).copy(alpha = 0.6f)
+  val effectiveActiveColor = if (isWatched) dimmedColor else activeColor
+  val effectiveInactiveColor = if (isWatched) dimmedColor else inactiveColor
   Canvas(modifier = modifier.size(size)) {
     val strokeWidth = 1.5.dp.toPx()
     val radius = (this.size.minDimension - strokeWidth) / 2f
     if (radius <= 0f) return@Canvas
-    val ringColor = if (clamped > 0f) activeColor else inactiveColor
+    val ringColor = if (clamped > 0f) effectiveActiveColor else effectiveInactiveColor
     drawCircle(
       color = ringColor,
       radius = radius,
@@ -63,14 +70,14 @@ internal fun VideoProgressPieIndicator(
     )
     if (clamped >= 0.999f) {
       drawCircle(
-        color = activeColor,
+        color = effectiveActiveColor,
         radius = radius,
       )
     } else if (clamped > 0f) {
       val inset = strokeWidth / 2f
       val diameter = this.size.minDimension - strokeWidth
       drawArc(
-        color = activeColor,
+        color = effectiveActiveColor,
         startAngle = -90f,
         sweepAngle = 360f * clamped,
         useCenter = true,

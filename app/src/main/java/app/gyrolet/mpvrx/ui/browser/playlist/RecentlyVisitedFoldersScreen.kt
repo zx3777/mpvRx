@@ -55,8 +55,6 @@ import app.gyrolet.mpvrx.domain.recentlyplayed.repository.RecentlyPlayedReposito
 import app.gyrolet.mpvrx.repository.NetworkRepository
 import app.gyrolet.mpvrx.presentation.components.pullrefresh.PullRefreshBox
 import app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight
-import app.gyrolet.mpvrx.ui.browser.cards.SourceChip
-import app.gyrolet.mpvrx.ui.browser.cards.sourceChipColor
 import app.gyrolet.mpvrx.ui.browser.components.BrowserTopBar
 import app.gyrolet.mpvrx.ui.browser.networkstreaming.NetworkBrowserScreen
 import app.gyrolet.mpvrx.ui.browser.states.EmptyState
@@ -276,13 +274,6 @@ private fun RecentlyVisitedFolderRow(
   folder: RecentlyVisitedFolder,
   onClick: () -> Unit,
 ) {
-  val localSourceLabel = stringResource(R.string.playlist_source_local)
-  val sourceLabel =
-    folder.protocol?.displayName
-      ?: folder.protocolLabel
-      ?: localSourceLabel
-  val chipColor = sourceChipColor(folder.protocol, isNetwork = folder.isNetwork)
-
   Card(
     modifier =
       Modifier
@@ -348,22 +339,13 @@ private fun RecentlyVisitedFolderRow(
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
         )
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          SourceChip(
-            label = sourceLabel,
-            color = chipColor,
-          )
-          Text(
-            text = stringResource(R.string.playlist_recently_visited_video_count, folder.videoCount),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
+        Text(
+          text = stringResource(R.string.playlist_recently_visited_video_count, folder.videoCount),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
 
       Icon(

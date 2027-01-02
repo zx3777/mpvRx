@@ -3336,6 +3336,9 @@ object PlaybackSession : MPVLib.EventObserver {
         "time-pos" -> {
           rememberEofSeekLocked(value, listOf("absolute"))
           MPVLib.setPropertyDouble(property, value)
+          if (value.isFinite() && value >= 0.0 && !shouldSuppressTimelineUpdate(property)) {
+            cachedTimelinePositionSeconds = value
+          }
         }
         "volume" -> MPVLib.setPropertyDouble(property, if (audioVolumeLimit.isAudio) value.coerceAtMost(100.0) else value)
         else -> MPVLib.setPropertyDouble(property, value)
@@ -4249,6 +4252,7 @@ object PlaybackSession : MPVLib.EventObserver {
       return
     }
     if ((property == "volume-max" || property == "volume") && value > 100 && enforceAudioVolumeLimit()) return
+    if (property == "time-pos") cachedTimelinePositionSeconds = value.toDouble()
     propLong.emit(property, value)
     propInt.emit(property, value.toInt())
     observerSnapshot().forEach { observer -> val _ = runCatching { observer.eventProperty(property, value) } }
