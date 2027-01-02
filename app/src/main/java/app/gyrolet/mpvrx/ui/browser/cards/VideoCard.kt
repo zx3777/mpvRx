@@ -599,7 +599,7 @@ fun VideoCard(
           Spacer(modifier = Modifier.height(4.dp))
 
           // Title below thumbnail
-          val showGridPie = !video.isAudio && showProgressBar
+          val showGridPie = showProgressBar
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = if (centerGridTitles && !showGridPie && titleAction == null) Arrangement.Center else Arrangement.Start,
@@ -911,7 +911,7 @@ fun VideoCard(
                 maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
               )
-              if (!video.isAudio && showProgressBar) {
+              if (showProgressBar) {
                 Spacer(modifier = Modifier.width(8.dp))
                 VideoProgressPieIndicator(progress = pieProgress, isWatched = isWatched, size = 20.dp)
               }

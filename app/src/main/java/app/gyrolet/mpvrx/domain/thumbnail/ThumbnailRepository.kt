@@ -195,6 +195,8 @@ class ThumbnailRepository(
 
   // Throttle transient failures while still allowing remote files to recover during this process.
   private val networkThumbnailFailedAt = ConcurrentHashMap<String, Long>()
+  private val networkDurationCache = ConcurrentHashMap<String, Long>()
+  private val networkDurationFailedAt = ConcurrentHashMap<String, Long>()
 
   // Bounded, versioned negative cache: a broken local file must not be decoded on every scroll.
   private val localThumbnailFailedAt = LruCache<String, Long>(256)
@@ -425,6 +427,8 @@ class ThumbnailRepository(
       resolvedContentPaths.evictAll()
       localMetadataCache.evictAll()
       networkThumbnailFailedAt.clear()
+      networkDurationCache.clear()
+      networkDurationFailedAt.clear()
       synchronized(localThumbnailFailedAt) { localThumbnailFailedAt.evictAll() }
 
       synchronized(memoryCache) {
@@ -1129,6 +1133,112 @@ class ThumbnailRepository(
       .digest(key.toByteArray())
       .toLowerHex() + ".jpg"
 
+  private fun durationFileName(key: String): String =
+    keyToFileName(key).removeSuffix(".jpg") + ".dur"
+
+  private fun readNetworkDurationFromDisk(diskKey: String): Long? =
+    diskCacheLock.read {
+      val file = File(networkDiskDir, durationFileName(diskKey))
+      if (!file.isFile) return@read null
+      runCatching { file.readText().trim().toLongOrNull() }.getOrNull()?.takeIf { it > 0L }
+    }
+
+  private fun writeNetworkDurationToDisk(
+    diskKey: String,
+    durationMs: Long,
+    revision: Long,
+  ) {
+    if (durationMs <= 0L) return
+    val file = File(networkDiskDir, durationFileName(diskKey))
+    diskCacheLock.write {
+      if (revision != cacheRevision.value) return@write
+      runCatching {
+        if (!networkDiskDir.exists()) networkDiskDir.mkdirs()
+        file.writeText(durationMs.toString())
+      }
+    }
+  }
+
+  private fun recordNetworkDuration(
+    identity: String,
+    diskKey: String,
+    durationMs: Long,
+    revision: Long,
+  ) {
+    if (durationMs <= 0L) return
+    networkDurationCache[identity] = durationMs
+    networkDurationFailedAt.remove(identity)
+    writeNetworkDurationToDisk(diskKey, durationMs, revision)
+  }
+
+  private fun probeNetworkDurationMs(url: String): Long? =
+    runCatching {
+      val retriever = MediaMetadataRetriever()
+      try {
+        retriever.setDataSource(url, networkVideoHeaders())
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.takeIf { it > 0L }
+      } finally {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) retriever.close() else retriever.release()
+      }
+    }.getOrNull()
+
+  suspend fun getDurationForNetworkPath(
+    path: String,
+    connection: NetworkConnection? = null,
+    fileSize: Long = -1L,
+    mimeType: String? = null,
+  ): Long? =
+    withContext(Dispatchers.IO) {
+      val revision = diskCacheLock.read { cacheRevision.value }
+      val identity = networkThumbnailIdentity(path, connection)
+      networkDurationCache[identity]?.let { return@withContext it }
+      val diskKey = networkThumbnailDiskKey(identity)
+      readNetworkDurationFromDisk(diskKey)?.let { cached ->
+        networkDurationCache[identity] = cached
+        return@withContext cached
+      }
+      val failedAt = networkDurationFailedAt[identity]
+      if (failedAt != null && SystemClock.elapsedRealtime() - failedAt < NETWORK_THUMBNAIL_FAILURE_RETRY_MS) {
+        return@withContext null
+      }
+
+      val probed =
+        if (isHttpUrl(path)) {
+          networkGenerationSemaphore.withPermit { probeNetworkDurationMs(path) }
+        } else if (connection != null) {
+          networkSemaphoreFor(connection).withPermit {
+            val proxy = NetworkStreamingProxy.getInstance()
+            val streamId = "dur_${path.hashCode()}_${System.nanoTime()}"
+            try {
+              val localUrl =
+                proxy.registerStream(
+                  streamId = streamId,
+                  connection = connection,
+                  filePath = path,
+                  fileSize = fileSize.coerceAtLeast(-1L),
+                  mimeType = mimeType ?: NetworkMimeTypes.forFileName(path) ?: "application/octet-stream",
+                )
+              probeNetworkDurationMs(localUrl)
+            } catch (cancellation: CancellationException) {
+              throw cancellation
+            } catch (_: Exception) {
+              null
+            } finally {
+              proxy.unregisterStream(streamId)
+            }
+          }
+        } else {
+          null
+        }
+
+      if (probed != null && probed > 0L) {
+        recordNetworkDuration(identity, diskKey, probed, revision)
+      } else {
+        networkDurationFailedAt[identity] = SystemClock.elapsedRealtime()
+      }
+      probed
+    }
+
   private fun scaleBitmap(
     bitmap: Bitmap,
     widthPx: Int,
@@ -1336,12 +1446,19 @@ class ThumbnailRepository(
     strategy: ThumbnailStrategy,
     targetWidth: Int?,
     targetHeight: Int?,
+    onDurationMs: ((Long) -> Unit)? = null,
   ): Bitmap? =
     runCatching {
       val retriever = MediaMetadataRetriever()
       try {
         retriever.setDataSource(url, networkVideoHeaders())
-
+        onDurationMs?.let { callback ->
+          retriever
+            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.toLongOrNull()
+            ?.takeIf { it > 0L }
+            ?.let(callback)
+        }
         extractFrameWithStrategy(retriever, strategy, targetWidth, targetHeight)
       } finally {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) retriever.close() else retriever.release()
@@ -1533,6 +1650,7 @@ class ThumbnailRepository(
                   strategy = strategy,
                   targetWidth = widthPx.takeIf { it > 0 },
                   targetHeight = heightPx.takeIf { it > 0 },
+                  onDurationMs = { durationMs -> recordNetworkDuration(identity, diskKey, durationMs, revision) },
                 ) ?: generateFastNetworkThumbnail(path, widthPx, heightPx)
               )?.let { scaleBitmap(it, widthPx, heightPx) }
             }
@@ -1648,6 +1766,9 @@ class ThumbnailRepository(
                 targetHeight = heightPx,
                 fileSize = fileSize,
                 mimeType = mimeType,
+                identity = identity,
+                diskKey = diskKey,
+                revision = revision,
               )
           } else {
             generateFastNetworkThumbnail(path, widthPx, heightPx)
@@ -1682,6 +1803,9 @@ class ThumbnailRepository(
     targetHeight: Int,
     fileSize: Long,
     mimeType: String?,
+    identity: String,
+    diskKey: String,
+    revision: Long,
   ): Bitmap? {
     val proxy = NetworkStreamingProxy.getInstance()
     val streamId = "thumb_${path.hashCode()}_${System.nanoTime()}"
@@ -1695,23 +1819,35 @@ class ThumbnailRepository(
           fileSize = fileSize.coerceAtLeast(-1L),
           mimeType = mimeType ?: NetworkMimeTypes.forFileName(path) ?: "application/octet-stream",
         )
+      var capturedDuration = networkDurationCache.containsKey(identity)
+      val onDurationMs: (Long) -> Unit = { durationMs ->
+        capturedDuration = true
+        recordNetworkDuration(identity, diskKey, durationMs, revision)
+      }
 
-      if (!BuildConfig.IS_PLAY_STORE_BUILD && prefersFastThumbnailsForNetwork(path)) {
-        generateFastNetworkThumbnail(localUrl, targetWidth, targetHeight, strategy)
-          ?: extractNetworkVideoFrame(
+      val result =
+        if (!BuildConfig.IS_PLAY_STORE_BUILD && prefersFastThumbnailsForNetwork(path)) {
+          generateFastNetworkThumbnail(localUrl, targetWidth, targetHeight, strategy)
+            ?: extractNetworkVideoFrame(
+              url = localUrl,
+              strategy = strategy,
+              targetWidth = targetWidth.takeIf { it > 0 },
+              targetHeight = targetHeight.takeIf { it > 0 },
+              onDurationMs = onDurationMs,
+            )
+        } else {
+          extractNetworkVideoFrame(
             url = localUrl,
             strategy = strategy,
             targetWidth = targetWidth.takeIf { it > 0 },
             targetHeight = targetHeight.takeIf { it > 0 },
-          )
-      } else {
-        extractNetworkVideoFrame(
-          url = localUrl,
-          strategy = strategy,
-          targetWidth = targetWidth.takeIf { it > 0 },
-          targetHeight = targetHeight.takeIf { it > 0 },
-        ) ?: generateFastNetworkThumbnail(localUrl, targetWidth, targetHeight, strategy)
+            onDurationMs = onDurationMs,
+          ) ?: generateFastNetworkThumbnail(localUrl, targetWidth, targetHeight, strategy)
+        }
+      if (result != null && !capturedDuration) {
+        probeNetworkDurationMs(localUrl)?.let(onDurationMs)
       }
+      result
     } catch (cancellation: CancellationException) {
       throw cancellation
     } catch (_: Exception) {

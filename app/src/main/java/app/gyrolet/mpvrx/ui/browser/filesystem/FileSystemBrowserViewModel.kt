@@ -990,16 +990,13 @@ class FileSystemBrowserViewModel(
           0f
         }
       val isWatched =
-        !video.isAudio &&
-          (
-            sharedInfo?.isWatched ?: (
-              playbackState?.hasBeenWatched == true ||
-                (watchedThreshold > 0 && progressValue >= watchedThreshold / 100f)
-            )
-          )
+        sharedInfo?.isWatched ?: (
+          playbackState?.hasBeenWatched == true ||
+            (watchedThreshold > 0 && progressValue >= watchedThreshold / 100f)
+        )
       if (isWatched) watchedIds += video.id
 
-      if (!video.isAudio && playbackState != null && progressValue in 0.01f..0.99f) {
+      if (playbackState != null && progressValue in 0.01f..0.99f) {
         playbackMap[video.id] = progressValue
       }
 

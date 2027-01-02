@@ -126,6 +126,7 @@ import app.gyrolet.mpvrx.ui.browser.cards.MediaSelectionGridGap
 import app.gyrolet.mpvrx.ui.browser.cards.MediaSelectionListGap
 import app.gyrolet.mpvrx.ui.browser.cards.MediaSelectionNeighbors
 import app.gyrolet.mpvrx.ui.browser.cards.SelectionIndicator
+import app.gyrolet.mpvrx.ui.browser.cards.VideoProgressPieIndicator
 import app.gyrolet.mpvrx.ui.browser.cards.animatedSelectionColor
 import app.gyrolet.mpvrx.ui.browser.cards.mediaCardClickable
 import app.gyrolet.mpvrx.ui.browser.cards.mediaSelectionNeighbors
@@ -142,6 +143,7 @@ import app.gyrolet.mpvrx.ui.browser.components.browserTopBarColors
 import app.gyrolet.mpvrx.ui.browser.components.fastScrollGlyph
 import app.gyrolet.mpvrx.ui.browser.components.mediaItemMotion
 import app.gyrolet.mpvrx.ui.browser.components.rememberBrowserBottomBarBackdrop
+import app.gyrolet.mpvrx.ui.browser.components.rememberSwipePlaybackInfo
 import app.gyrolet.mpvrx.ui.browser.components.rememberVideoSwipeActions
 import app.gyrolet.mpvrx.ui.browser.dialogs.AddToPlaylistDialog
 import app.gyrolet.mpvrx.ui.browser.dialogs.DeleteConfirmationDialog
@@ -1673,6 +1675,10 @@ private fun SongsTabContent(
 
   val sessionState by PlaybackSession.state.collectAsStateWithLifecycle()
   val playingUri = sessionState.currentItem?.originalUri
+  val browserPreferences = koinInject<BrowserPreferences>()
+  val showProgressBar by browserPreferences.showProgressBar.collectAsState()
+  val songVideos = remember(songs) { songs.map { it.toVideo() } }
+  val playbackInfoByPath = rememberSwipePlaybackInfo(songVideos)
 
   val gridColumns by remember(gridState) {
     derivedStateOf { gridState.layoutInfo.maxSpan.coerceAtLeast(1) }
@@ -1690,6 +1696,7 @@ private fun SongsTabContent(
       ) {
         items(count = songs.size, key = { index -> songs[index].id }, contentType = { "song_grid" }) { index ->
           val song = songs[index]
+          val playbackInfo = playbackInfoByPath[song.path]
           SongGridCard(
             song = song,
             modifier = mediaItemMotion(),
@@ -1700,6 +1707,9 @@ private fun SongsTabContent(
               },
             isPlaying = playingUri != null && song.matchesPlaybackSource(playingUri),
             isRecentlyPlayed = song.path == recentlyPlayedFilePath,
+            showProgressBar = showProgressBar,
+            progressPercentage = playbackInfo?.progressPercentage,
+            isWatched = playbackInfo?.isWatched == true,
             onClick = { onSongClick(song) },
             onLongClick = { onSongLongClick(song) },
           )
@@ -1716,6 +1726,7 @@ private fun SongsTabContent(
         items(count = songs.size, key = { index -> songs[index].id }, contentType = { "song_list" }) { index ->
           val song = songs[index]
           val video = remember(song) { song.toVideo() }
+          val playbackInfo = playbackInfoByPath[song.path]
           SongListItem(
             song = song,
             modifier = mediaItemMotion(),
@@ -1726,6 +1737,9 @@ private fun SongsTabContent(
               },
             isPlaying = playingUri != null && song.matchesPlaybackSource(playingUri),
             isRecentlyPlayed = song.path == recentlyPlayedFilePath,
+            showProgressBar = showProgressBar,
+            progressPercentage = playbackInfo?.progressPercentage,
+            isWatched = playbackInfo?.isWatched == true,
             coverArtSizeDp = coverArtSizeDp,
             onClick = { onSongClick(song) },
             onLongClick = { onSongLongClick(song) },
@@ -1761,6 +1775,9 @@ private fun SongGridCard(
   selectionNeighbors: MediaSelectionNeighbors = MediaSelectionNeighbors(),
   isPlaying: Boolean = false,
   isRecentlyPlayed: Boolean = false,
+  showProgressBar: Boolean = false,
+  progressPercentage: Float? = null,
+  isWatched: Boolean = false,
   onClick: () -> Unit,
   onLongClick: () -> Unit,
   modifier: Modifier = Modifier,
@@ -1867,13 +1884,26 @@ private fun SongGridCard(
           textAlign = TextAlign.Start,
           modifier = Modifier.fillMaxWidth(),
         )
-        Text(
-          text = DateUtils.formatElapsedTime(song.durationMs / 1000),
-          style = MaterialTheme.typography.labelSmall,
-          color = MaterialTheme.colorScheme.primary,
-          textAlign = TextAlign.Start,
+        Row(
           modifier = Modifier.fillMaxWidth(),
-        )
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = DateUtils.formatElapsedTime(song.durationMs / 1000),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.Start,
+            modifier = Modifier.weight(1f),
+          )
+          if (showProgressBar) {
+            Spacer(modifier = Modifier.width(4.dp))
+            VideoProgressPieIndicator(
+              progress = (progressPercentage ?: 0f).coerceIn(0f, 1f),
+              isWatched = isWatched,
+              size = 16.dp,
+            )
+          }
+        }
       }
     }
   }
@@ -1887,6 +1917,9 @@ private fun SongListItem(
   selectionNeighbors: MediaSelectionNeighbors = MediaSelectionNeighbors(),
   isPlaying: Boolean = false,
   isRecentlyPlayed: Boolean = false,
+  showProgressBar: Boolean = false,
+  progressPercentage: Float? = null,
+  isWatched: Boolean = false,
   coverArtSizeDp: Int = 48,
   onClick: () -> Unit,
   onLongClick: (() -> Unit)? = null,
@@ -1905,6 +1938,19 @@ private fun SongListItem(
     isSelected = isSelected,
     selectionNeighbors = selectionNeighbors,
     coverArtSizeDp = coverArtSizeDp,
+    trailingContent =
+      if (showProgressBar) {
+        {
+          Spacer(modifier = Modifier.width(4.dp))
+          VideoProgressPieIndicator(
+            progress = (progressPercentage ?: 0f).coerceIn(0f, 1f),
+            isWatched = isWatched,
+            size = 18.dp,
+          )
+        }
+      } else {
+        null
+      },
     onClick = onClick,
     onLongClick = onLongClick,
     swipeIdentity = song.path,
@@ -2881,6 +2927,10 @@ private fun AlbumDetailSheet(
     ) {
       val sessionState by PlaybackSession.state.collectAsStateWithLifecycle()
       val playingUri = sessionState.currentItem?.originalUri
+      val browserPreferences = koinInject<BrowserPreferences>()
+      val showProgressBar by browserPreferences.showProgressBar.collectAsState()
+      val songVideos = remember(songs) { songs.map { it.toVideo() } }
+      val playbackInfoByPath = rememberSwipePlaybackInfo(songVideos)
 
       LazyColumn(
         modifier =
@@ -2890,10 +2940,14 @@ private fun AlbumDetailSheet(
         contentPadding = PaddingValues(top = 8.dp),
       ) {
         items(songs, key = { it.id }) { song ->
+          val playbackInfo = playbackInfoByPath[song.path]
           SongListItem(
             song = song,
             isPlaying = playingUri != null && song.matchesPlaybackSource(playingUri),
             isRecentlyPlayed = song.path == recentlyPlayedFilePath,
+            showProgressBar = showProgressBar,
+            progressPercentage = playbackInfo?.progressPercentage,
+            isWatched = playbackInfo?.isWatched == true,
             onClick = { onSongClick(song) },
             onLongClick = { onSongLongClick(song) },
           )
@@ -2935,6 +2989,10 @@ private fun ArtistDetailSheet(
     ) {
       val sessionState by PlaybackSession.state.collectAsStateWithLifecycle()
       val playingUri = sessionState.currentItem?.originalUri
+      val browserPreferences = koinInject<BrowserPreferences>()
+      val showProgressBar by browserPreferences.showProgressBar.collectAsState()
+      val songVideos = remember(songs) { songs.map { it.toVideo() } }
+      val playbackInfoByPath = rememberSwipePlaybackInfo(songVideos)
 
       LazyColumn(
         modifier =
@@ -2944,10 +3002,14 @@ private fun ArtistDetailSheet(
         contentPadding = PaddingValues(top = 8.dp),
       ) {
         items(songs, key = { it.id }) { song ->
+          val playbackInfo = playbackInfoByPath[song.path]
           SongListItem(
             song = song,
             isPlaying = playingUri != null && song.matchesPlaybackSource(playingUri),
             isRecentlyPlayed = song.path == recentlyPlayedFilePath,
+            showProgressBar = showProgressBar,
+            progressPercentage = playbackInfo?.progressPercentage,
+            isWatched = playbackInfo?.isWatched == true,
             onClick = { onSongClick(song) },
             onLongClick = { onSongLongClick(song) },
           )

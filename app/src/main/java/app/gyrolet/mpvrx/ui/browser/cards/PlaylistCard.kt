@@ -368,7 +368,12 @@ fun PlaylistCard(
     customChipContent = customChipRenderer,
     isGridMode = false,
     thumbnail = thumbnailBitmap,
-    placeholderIconSize = if (isFavorites || isRecentlyVisited) 32.dp else null,
+    placeholderIconSize =
+      if (isFavorites || isRecentlyVisited) {
+        (if (isAudio) audioCoverArtSize.dp else 72.dp) * 0.8f
+      } else {
+        null
+      },
     viewPreferences = viewPreferences,
     listThumbnailSize = if (isAudio) audioCoverArtSize.dp else 72.dp,
   )

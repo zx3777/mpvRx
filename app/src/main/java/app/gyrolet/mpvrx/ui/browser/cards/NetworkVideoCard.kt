@@ -52,13 +52,13 @@ import app.gyrolet.mpvrx.domain.thumbnail.ThumbnailRepository
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.BrowserPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
-import app.gyrolet.mpvrx.ui.browser.components.MediaTypeBadge
 import app.gyrolet.mpvrx.ui.browser.components.NetworkMediaType
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.controls.components.tvContextMenu
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.theme.AppShapeScale
+import app.gyrolet.mpvrx.utils.storage.VideoScanUtils
 import app.gyrolet.mpvrx.ui.tv.tvFocusMemory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -77,6 +77,9 @@ fun NetworkVideoCard(
   selectionNeighbors: MediaSelectionNeighbors = MediaSelectionNeighbors(),
   /** Corner label naming the media type; null hides it (shown only when images are mixed in). */
   mediaType: NetworkMediaType? = null,
+  durationMs: Long = file.durationMs,
+  progressPercentage: Float? = null,
+  isWatched: Boolean = false,
 ) {
   val appearancePreferences = koinInject<AppearancePreferences>()
   val browserPreferences = koinInject<BrowserPreferences>()
@@ -89,6 +92,8 @@ fun NetworkVideoCard(
   val showVideoThumbnails by browserPreferences.showVideoThumbnails.collectAsState()
   val showNetworkThumbs by appearancePreferences.showNetworkThumbnails.collectAsState()
   val centerGridTitles by browserPreferences.centerGridTitles.collectAsState()
+  val showProgressBar by browserPreferences.showProgressBar.collectAsState()
+  val showDurationField by browserPreferences.showDurationField.collectAsState()
 
   val displayThumb = showVideoThumbnails && showNetworkThumbs
   val maxLines = if (unlimitedNameLines) Int.MAX_VALUE else 2
@@ -111,6 +116,7 @@ fun NetworkVideoCard(
       }
     }
   var thumbnail by remember(thumbnailKey) { mutableStateOf<Bitmap?>(null) }
+  var thumbnailAttempted by remember(thumbnailKey, displayThumb) { mutableStateOf(!displayThumb) }
 
   // Subscribe to ready-keys so folder-level prefetch also updates this card
   LaunchedEffect(thumbnailKey) {
@@ -129,14 +135,21 @@ fun NetworkVideoCard(
                 mimeType = file.mimeType,
               )
             }
+          if (thumbnail != null) thumbnailAttempted = true
         }
       }
   }
 
   // On-demand generation
   LaunchedEffect(thumbnailKey, displayThumb) {
-    if (thumbnailKey == null || !displayThumb) return@LaunchedEffect
-    if (thumbnail != null) return@LaunchedEffect
+    if (thumbnailKey == null || !displayThumb) {
+      thumbnailAttempted = true
+      return@LaunchedEffect
+    }
+    if (thumbnail != null) {
+      thumbnailAttempted = true
+      return@LaunchedEffect
+    }
     repeat(2) { attempt ->
       thumbnail =
         withContext(Dispatchers.IO) {
@@ -149,11 +162,34 @@ fun NetworkVideoCard(
             mimeType = file.mimeType,
           )
         }
+      thumbnailAttempted = true
       if (thumbnail != null) return@LaunchedEffect
       if (attempt == 0) delay(30_000L)
     }
   }
 
+  var probedDurationMs by remember(file.path, connection) { mutableStateOf(0L) }
+  LaunchedEffect(file.path, connection, durationMs, thumbnailAttempted, showDurationField) {
+    if (!showDurationField || durationMs > 0L || probedDurationMs > 0L || !thumbnailAttempted) {
+      return@LaunchedEffect
+    }
+    val resolved =
+      thumbnailRepository.getDurationForNetworkPath(
+        path = file.path,
+        connection = connection,
+        fileSize = file.size,
+        mimeType = file.mimeType,
+      )
+    if (resolved != null && resolved > 0L) {
+      probedDurationMs = resolved
+    }
+  }
+  val effectiveDurationMs = if (durationMs > 0L) durationMs else probedDurationMs
+  val formattedDuration =
+    remember(effectiveDurationMs, showDurationField) {
+      if (showDurationField && effectiveDurationMs > 0L) VideoScanUtils.formatDuration(effectiveDurationMs) else null
+    }
+  val pieProgress = (progressPercentage ?: 0f).coerceIn(0f, 1f)
   val displayName = if (showExtensionField) file.name else file.name.substringBeforeLast('.', file.name)
   val cardShape = rememberMediaSelectionShape(isSelected, isGridMode, selectionNeighbors)
   val selectionColor = animatedSelectionColor(isSelected)
@@ -217,23 +253,42 @@ fun NetworkVideoCard(
                 tint = MaterialTheme.colorScheme.secondary,
               )
             }
-            if (mediaType != null) {
-              MediaTypeBadge(
-                type = mediaType,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
-              )
+            if (formattedDuration != null) {
+              Box(
+                modifier =
+                  Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .cardOverlay()
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+              ) {
+                Text(
+                  text = formattedDuration,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = Color.White,
+                )
+              }
             }
           }
           Spacer(modifier = Modifier.height(4.dp))
-          Text(
-            displayName,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = if (centerGridTitles) TextAlign.Center else TextAlign.Start,
+          Row(
             modifier = Modifier.fillMaxWidth(),
-          )
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              displayName,
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = maxLines,
+              overflow = TextOverflow.Ellipsis,
+              textAlign = if (centerGridTitles && !showProgressBar) TextAlign.Center else TextAlign.Start,
+              modifier = Modifier.weight(1f),
+            )
+            if (showProgressBar) {
+              Spacer(modifier = Modifier.width(6.dp))
+              VideoProgressPieIndicator(progress = pieProgress, isWatched = isWatched, size = 18.dp)
+            }
+          }
           val gridMetaText =
             buildList {
               if (file.size > 0) add(formatCardFileSize(file.size))
@@ -294,11 +349,21 @@ fun NetworkVideoCard(
                 tint = MaterialTheme.colorScheme.secondary,
               )
             }
-            if (mediaType != null) {
-              MediaTypeBadge(
-                type = mediaType,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
-              )
+            if (formattedDuration != null) {
+              Box(
+                modifier =
+                  Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .cardOverlay()
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+              ) {
+                Text(
+                  text = formattedDuration,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = Color.White,
+                )
+              }
             }
           }
           Spacer(modifier = Modifier.width(12.dp))
@@ -349,6 +414,10 @@ fun NetworkVideoCard(
                 }
               }
             }
+          }
+          if (showProgressBar) {
+            Spacer(modifier = Modifier.width(8.dp))
+            VideoProgressPieIndicator(progress = pieProgress, isWatched = isWatched, size = 20.dp)
           }
         }
       }

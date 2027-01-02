@@ -57,7 +57,6 @@ import app.gyrolet.mpvrx.domain.network.NetworkImageRepository
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.BrowserPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
-import app.gyrolet.mpvrx.ui.browser.components.MediaTypeBadge
 import app.gyrolet.mpvrx.ui.browser.components.NetworkMediaType
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
@@ -215,12 +214,7 @@ private fun NetworkImageCardGridLayout(
           iconSize = 48.dp,
         )
 
-        if (mediaType != null) {
-          MediaTypeBadge(
-            type = mediaType,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
-          )
-        }
+
       }
 
       Spacer(modifier = Modifier.height(4.dp))
@@ -313,12 +307,7 @@ private fun NetworkImageCardListLayout(
         progressSize = 28.dp,
         iconSize = 28.dp,
       )
-      if (mediaType != null) {
-        MediaTypeBadge(
-          type = mediaType,
-          modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
-        )
-      }
+
     }
 
     Column(

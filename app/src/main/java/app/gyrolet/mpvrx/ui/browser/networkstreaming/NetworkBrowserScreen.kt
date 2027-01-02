@@ -63,7 +63,14 @@ import app.gyrolet.mpvrx.domain.network.DlnaPath
 import app.gyrolet.mpvrx.domain.network.NetworkConnection
 import app.gyrolet.mpvrx.domain.network.NetworkFile
 import app.gyrolet.mpvrx.domain.network.NetworkPath
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.gyrolet.mpvrx.database.entities.PlaybackStateEntity
 import app.gyrolet.mpvrx.domain.network.NetworkPlaybackUri
+import app.gyrolet.mpvrx.domain.playbackstate.repository.PlaybackStateRepository
+import app.gyrolet.mpvrx.ui.player.PlaybackIdentity
+import app.gyrolet.mpvrx.utils.media.PlaybackStateEvents
 import app.gyrolet.mpvrx.domain.network.NetworkProtocol
 import app.gyrolet.mpvrx.domain.network.isNetworkImageFile
 import app.gyrolet.mpvrx.preferences.BrowserPreferences
@@ -700,12 +707,58 @@ private fun mediaTypeBadgeFor(
   isImage: Boolean,
 ): NetworkMediaType? =
   when {
-    isImage -> NetworkMediaType.IMAGE.takeIf { includeImages }
+    isImage -> null
     !includeImages -> null
-    file.isPlayableNetworkVideo() -> NetworkMediaType.VIDEO
-    file.isPlayableNetworkAudio() -> NetworkMediaType.AUDIO
+    file.isPlayableNetworkVideo() -> null
+    file.isPlayableNetworkAudio() -> null
     else -> null
   }
+
+private data class NetworkVideoPlaybackInfo(
+  val durationMs: Long,
+  val progressPercentage: Float?,
+  val isWatched: Boolean,
+)
+
+private fun resolveNetworkVideoPlaybackInfo(
+  file: NetworkFile,
+  connection: NetworkConnection,
+  playbackStatesByKey: Map<String, PlaybackStateEntity>,
+  watchedThreshold: Int,
+): NetworkVideoPlaybackInfo {
+  val networkKey = PlaybackIdentity.forNetwork(connection.id, file.path)
+  val legacyUriKey = PlaybackIdentity.forUri(NetworkPlaybackUri.create(connection.id, file.path))
+  val state = playbackStatesByKey[networkKey] ?: playbackStatesByKey[legacyUriKey]
+  val stateDurationSeconds =
+    state?.let { (it.lastPosition.toLong() + it.timeRemaining.toLong()).takeIf { total -> total > 0L } } ?: 0L
+  val durationMs =
+    if (file.durationMs > 0L) {
+      file.durationMs
+    } else {
+      stateDurationSeconds * 1000L
+    }
+  val durationSeconds = (durationMs / 1000L).takeIf { it > 0L } ?: stateDurationSeconds
+  val watchedSeconds =
+    if (state != null && durationSeconds > 0L) {
+      (durationSeconds - state.timeRemaining.toLong()).coerceIn(0L, durationSeconds)
+    } else {
+      0L
+    }
+  val progressValue =
+    if (state != null && durationSeconds > 0L && state.lastPosition > 0) {
+      (watchedSeconds.toFloat() / durationSeconds.toFloat()).coerceIn(0f, 1f)
+    } else {
+      null
+    }
+  val isWatched =
+    state?.hasBeenWatched == true ||
+      (watchedThreshold > 0 && progressValue != null && progressValue >= watchedThreshold / 100f)
+  return NetworkVideoPlaybackInfo(
+    durationMs = durationMs,
+    progressPercentage = progressValue?.takeIf { it in 0.01f..0.99f },
+    isWatched = isWatched,
+  )
+}
 
 @Composable
 private fun NetworkBrowserContent(
@@ -735,6 +788,47 @@ private fun NetworkBrowserContent(
   onImageClick: (NetworkFile, List<NetworkFile>) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
 ) {
+  val playbackStateRepository = koinInject<PlaybackStateRepository>()
+  val browserPreferences = koinInject<BrowserPreferences>()
+  val watchedThreshold by browserPreferences.watchedThreshold.collectAsState()
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var playbackStateRefreshTick by remember { mutableStateOf(0) }
+  androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+    val observer =
+      LifecycleEventObserver { _, event ->
+        if (event == Lifecycle.Event.ON_RESUME) {
+          playbackStateRefreshTick++
+        }
+      }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+  var playbackStatesByKey by remember { mutableStateOf<Map<String, PlaybackStateEntity>>(emptyMap()) }
+  LaunchedEffect(files, connection?.id, playbackStateRefreshTick) {
+    playbackStatesByKey =
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        playbackStateRepository.getAllPlaybackStates().associateBy { it.mediaTitle }
+      }
+  }
+  LaunchedEffect(Unit) {
+    PlaybackStateEvents.changes.collect { identifier ->
+      if (identifier.isBlank()) {
+        playbackStateRefreshTick++
+      } else {
+        val updated =
+          kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            playbackStateRepository.getVideoDataByTitle(identifier)
+          }
+        playbackStatesByKey =
+          if (updated != null) {
+            playbackStatesByKey + (identifier to updated)
+          } else {
+            playbackStatesByKey - identifier
+          }
+      }
+    }
+  }
+
   val sortedFiles =
     remember(files, networkSortType, networkSortOrder, preserveServerOrder) {
       if (preserveServerOrder) files else files.sortedForNetworkBrowser(networkSortType, networkSortOrder)
@@ -920,6 +1014,10 @@ private fun NetworkBrowserContent(
               }
               browserSection(gridColumns, videos, null) { video ->
                 connection?.let { conn ->
+                  val playbackInfo =
+                    remember(video.path, video.durationMs, conn.id, playbackStatesByKey, watchedThreshold) {
+                      resolveNetworkVideoPlaybackInfo(video, conn, playbackStatesByKey, watchedThreshold)
+                    }
                   NetworkVideoCard(
                     file = video,
                     connection = conn,
@@ -934,6 +1032,9 @@ private fun NetworkBrowserContent(
                       ) { neighbor -> isVideoSelected(videos[neighbor]) },
                     isGridMode = true,
                     mediaType = mediaTypeBadgeFor(video, includeImages, isImage = false),
+                    durationMs = playbackInfo.durationMs,
+                    progressPercentage = playbackInfo.progressPercentage,
+                    isWatched = playbackInfo.isWatched,
                   )
                 }
               }
@@ -979,6 +1080,10 @@ private fun NetworkBrowserContent(
               }
               browserSection(videos, null) { video ->
                 connection?.let { conn ->
+                  val playbackInfo =
+                    remember(video.path, video.durationMs, conn.id, playbackStatesByKey, watchedThreshold) {
+                      resolveNetworkVideoPlaybackInfo(video, conn, playbackStatesByKey, watchedThreshold)
+                    }
                   NetworkVideoCard(
                     file = video,
                     connection = conn,
@@ -993,6 +1098,9 @@ private fun NetworkBrowserContent(
                       ) { neighbor -> isVideoSelected(videos[neighbor]) },
                     isGridMode = false,
                     mediaType = mediaTypeBadgeFor(video, includeImages, isImage = false),
+                    durationMs = playbackInfo.durationMs,
+                    progressPercentage = playbackInfo.progressPercentage,
+                    isWatched = playbackInfo.isWatched,
                   )
                 }
               }
