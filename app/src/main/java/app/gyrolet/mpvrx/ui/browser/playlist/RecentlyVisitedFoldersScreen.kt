@@ -58,7 +58,7 @@ import app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight
 import app.gyrolet.mpvrx.ui.browser.components.BrowserTopBar
 import app.gyrolet.mpvrx.ui.browser.networkstreaming.NetworkBrowserScreen
 import app.gyrolet.mpvrx.ui.browser.states.EmptyState
-import app.gyrolet.mpvrx.ui.browser.videolist.VideoListScreen
+import app.gyrolet.mpvrx.ui.browser.filesystem.FileSystemDirectoryScreen
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.theme.wallpaperAwareBackgroundColor
@@ -230,9 +230,8 @@ object RecentlyVisitedFoldersScreen : BottomOverlayAwareScreen {
                       when (val target = folder.target) {
                         is RecentlyVisitedFolderTarget.LocalFolder -> {
                           backStack.navigateTo(
-                            VideoListScreen(
-                              bucketId = target.path,
-                              folderName = target.name,
+                            FileSystemDirectoryScreen(
+                              path = target.path,
                             ),
                           )
                         }
