@@ -47,9 +47,11 @@ import `is`.xyz.mpv.MPVNode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -460,6 +462,12 @@ object PlaybackSession : MPVLib.EventObserver {
   private val networkCueScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var networkCueJob: Job? = null
   private var mkvColorJob: Job? = null
+  private var mkvColorPrefetchDeferred: Deferred<MatroskaVp9ColorReader.MkvColorMetadata?>? = null
+  @Volatile private var mkvColorPrefetchGeneration: Long = 0L
+  @Volatile private var mkvColorPrefetchResult: Pair<Long, MatroskaVp9ColorReader.MkvColorMetadata?>? = null
+  @Volatile private var pendingFallbackColorGeneration: Long = 0L
+  private var pendingFallbackRangeSuffix: String = ""
+  private var pendingRangeOnlySpec: String? = null
   private var mkvColorApplied = false
   @Volatile private var networkCueApplied = false
 
@@ -867,6 +875,9 @@ object PlaybackSession : MPVLib.EventObserver {
           observeProperty("audio-out-params", MPVLib.MpvFormat.MPV_FORMAT_NODE)
           observeProperty("volume-max", MPVLib.MpvFormat.MPV_FORMAT_INT64)
           observeProperty("volume", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+          observeProperty("video-params/primaries", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+          observeProperty("video-params/gamma", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+          observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
           startAutoEqObserverLocked()
           activeCoreConfigurationKey = coreConfigurationKey
           activeUserScriptsKey = userScriptsKey
@@ -4160,6 +4171,13 @@ object PlaybackSession : MPVLib.EventObserver {
     if (!isFileMetadataProperty(property) || isFileMetadataReady()) {
       propString.emit(property, value)
     }
+    if ((property == "video-params/primaries" ||
+        property == "video-params/gamma" ||
+        property == "hwdec-current") &&
+      pendingFallbackColorGeneration != 0L
+    ) {
+      withCore(Unit) { tryApplyUntaggedBt2020SdrFallbackLocked() }
+    }
     observerSnapshot().forEach { observer -> val _ = runCatching { observer.eventProperty(property, value) } }
   }
 
@@ -4219,6 +4237,7 @@ object PlaybackSession : MPVLib.EventObserver {
               applyAutoEqLocked()
               applyCrossfadeLocked()
               clearMkvColorFilterLocked()
+              prefetchMkvColorLocked(_state.value.currentItem, _state.value.generation)
             }
             if (supersededStopGeneration != 0L && _state.value.generation > supersededStopGeneration) {
               // libmpv normally delivers the old STOP END_FILE before START_FILE for the replacement.
@@ -5147,6 +5166,13 @@ object PlaybackSession : MPVLib.EventObserver {
   private fun clearMkvColorFilterLocked() {
     mkvColorJob?.cancel()
     mkvColorJob = null
+    mkvColorPrefetchDeferred?.cancel()
+    mkvColorPrefetchDeferred = null
+    mkvColorPrefetchGeneration = 0L
+    mkvColorPrefetchResult = null
+    pendingFallbackColorGeneration = 0L
+    pendingFallbackRangeSuffix = ""
+    pendingRangeOnlySpec = null
     if (!mkvColorApplied) return
     mkvColorApplied = false
     val removal = arrayOf("vf", "remove", "@mkvcolor")
@@ -5154,105 +5180,179 @@ object PlaybackSession : MPVLib.EventObserver {
     val _ = runCatching { MPVLib.command(*removal) }
   }
 
+  private fun looksLikeMatroskaUri(
+    mpvPath: String?,
+    originalUri: String?,
+  ): Boolean {
+    for (candidate in listOfNotNull(mpvPath, originalUri)) {
+      val trimmed = candidate.trim()
+      if (trimmed.startsWith("content://", ignoreCase = true)) return true
+      val ext = trimmed.substringBefore('?').substringAfterLast('.', "").lowercase()
+      if (ext == "mkv" || ext == "webm" || ext == "mka" || ext == "mks") return true
+    }
+    return false
+  }
+
+  private fun prefetchMkvColorLocked(
+    item: PlaybackItem?,
+    generation: Long,
+  ) {
+    if (item == null || item.audiobook != null || item.isDefinitelyAudioOnly()) return
+    val addProbe = arrayOf("vf", "add", "@mkvcolor:format")
+    if (MpvConfigOverridePolicy.shouldSuppress(addProbe)) return
+    val mpvPath = MPVLib.getPropertyString("path")
+    val originalUri = item.originalUri
+    if (!looksLikeMatroskaUri(mpvPath, originalUri)) return
+    val context = applicationContext
+    mkvColorPrefetchGeneration = generation
+    mkvColorPrefetchDeferred =
+      networkCueScope.async {
+        val result =
+          try {
+            MatroskaVp9ColorReader.read(context, mpvPath, originalUri)
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (error: Exception) {
+            Log.d(TAG, "Skipped MKV color prefetch (${error::class.java.simpleName})")
+            null
+          }
+        if (mkvColorPrefetchGeneration == generation) {
+          mkvColorPrefetchResult = generation to result
+        }
+        result
+      }
+  }
+
+  private fun applyColorFilterCommandLocked(filterSpec: String) {
+    val addCmd = arrayOf("vf", "add", "@mkvcolor:$filterSpec")
+    if (MpvConfigOverridePolicy.shouldSuppress(addCmd)) return
+    if (mkvColorApplied) {
+      val _ = runCatching { MPVLib.command("vf", "remove", "@mkvcolor") }
+    }
+    val applied = runCatching { MPVLib.command(*addCmd) }.isSuccess
+    mkvColorApplied = applied
+    if (applied) {
+      Log.i(TAG, "Applied color override: $filterSpec")
+    }
+  }
+
+  private fun armUntaggedBt2020SdrFallbackLocked(
+    generation: Long,
+    containerMeta: MatroskaVp9ColorReader.MkvColorMetadata?,
+  ) {
+    pendingFallbackColorGeneration = generation
+    pendingFallbackRangeSuffix =
+      MatroskaVp9ColorReader.mapRange(containerMeta?.range)?.let { ":colorlevels=$it" }.orEmpty()
+    pendingRangeOnlySpec = containerMeta?.toVfFormatSpec()
+    tryApplyUntaggedBt2020SdrFallbackLocked()
+  }
+
+  private fun tryApplyUntaggedBt2020SdrFallbackLocked() {
+    val targetGen = pendingFallbackColorGeneration
+    if (targetGen == 0L) return
+    val current = _state.value
+    if (current.generation != targetGen || current.phase == PlaybackPhase.STOPPING) {
+      pendingFallbackColorGeneration = 0L
+      return
+    }
+    val hwdec = MPVLib.getPropertyString("hwdec-current").orEmpty()
+    val primaries = MPVLib.getPropertyString("video-params/primaries")
+    val gamma = MPVLib.getPropertyString("video-params/gamma")
+    if (primaries == null || gamma == null || hwdec.isEmpty()) return
+
+    // Disarm once the first decoded frame's colorimetry and active hwdec are known.
+    pendingFallbackColorGeneration = 0L
+    val colormatrix = MPVLib.getPropertyString("video-params/colormatrix").orEmpty()
+    val maxLuma = MPVLib.getPropertyDouble("video-params/max-luma")
+    val sigPeak = MPVLib.getPropertyDouble("video-params/sig-peak")
+    val isMediaCodec = hwdec.contains("mediacodec", ignoreCase = true)
+    val isBogusBt2020Sdr =
+      isMediaCodec &&
+        (primaries.equals("bt.2020", ignoreCase = true) ||
+          colormatrix.startsWith("bt.2020", ignoreCase = true)) &&
+        gamma.equals("bt.1886", ignoreCase = true) &&
+        (maxLuma == null || maxLuma <= 250.0) &&
+        (sigPeak == null || sigPeak <= 1.5)
+    val spec =
+      if (isBogusBt2020Sdr) {
+        "format=primaries=bt.709:colormatrix=bt.709:gamma=bt.1886$pendingFallbackRangeSuffix"
+      } else {
+        pendingRangeOnlySpec
+      }
+    pendingFallbackRangeSuffix = ""
+    pendingRangeOnlySpec = null
+    if (spec != null) {
+      applyColorFilterCommandLocked(spec)
+    }
+  }
+
   private fun applyMkvVp9ColorOverrideLocked(
     item: PlaybackItem?,
     generation: Long,
   ) {
-    clearMkvColorFilterLocked()
+    mkvColorJob?.cancel()
+    mkvColorJob = null
+    pendingFallbackColorGeneration = 0L
+    pendingFallbackRangeSuffix = ""
+    pendingRangeOnlySpec = null
     if (item == null || item.audiobook != null || item.isDefinitelyAudioOnly()) return
     val addProbe = arrayOf("vf", "add", "@mkvcolor:format")
     if (MpvConfigOverridePolicy.shouldSuppress(addProbe)) return
+
     val fileFormat = MPVLib.getPropertyString("file-format").orEmpty()
     val isMatroska =
       fileFormat.contains("mkv", ignoreCase = true) ||
         fileFormat.contains("matroska", ignoreCase = true) ||
         fileFormat.contains("webm", ignoreCase = true)
+
+    if (!isMatroska) {
+      mkvColorPrefetchDeferred?.cancel()
+      mkvColorPrefetchDeferred = null
+      mkvColorPrefetchResult = null
+      armUntaggedBt2020SdrFallbackLocked(generation, containerMeta = null)
+      return
+    }
+
+    // Fast path: if START_FILE prefetch already finished before FILE_LOADED, apply synchronously
+    // before the first frame is presented so there is no initial wrong-color flash.
+    val prefetched = mkvColorPrefetchResult
+    if (prefetched != null && prefetched.first == generation) {
+      val containerMeta = prefetched.second
+      if (containerMeta?.hasColorSpaceValue() == true) {
+        containerMeta.toVfFormatSpec()?.let(::applyColorFilterCommandLocked)
+      } else {
+        armUntaggedBt2020SdrFallbackLocked(generation, containerMeta)
+      }
+      return
+    }
+
+    val pendingPrefetch = mkvColorPrefetchDeferred?.takeIf { mkvColorPrefetchGeneration == generation }
     val mpvPath = MPVLib.getPropertyString("path")
     val originalUri = item.originalUri
     val context = applicationContext
     mkvColorJob =
       networkCueScope.launch {
         val containerMeta =
-          if (isMatroska) {
-            try {
+          try {
+            if (pendingPrefetch != null) {
+              pendingPrefetch.await()
+            } else {
               MatroskaVp9ColorReader.read(context, mpvPath, originalUri)
-            } catch (cancelled: CancellationException) {
-              throw cancelled
-            } catch (error: Exception) {
-              Log.d(TAG, "Skipped MKV color header read (${error::class.java.simpleName})")
-              null
             }
-          } else {
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (error: Exception) {
+            Log.d(TAG, "Skipped MKV color header read (${error::class.java.simpleName})")
             null
           }
-
-        val filterSpec =
-          if (containerMeta?.hasColorSpaceValue() == true) {
-            containerMeta.toVfFormatSpec()
-          } else {
-            // For untagged >1080p SDR files (MP4/MKV, H.264/VP9/HEVC), Qualcomm MediaCodec
-            // frequently misclassifies SDR output as bt.2020 + bt.1886. Wait briefly for the
-            // first decoded frame's video-params and correct bogus bt.2020 SDR to bt.709.
-            var fallbackSpec: String? = null
-            for (attempt in 0 until 15) {
-              if (_state.value.generation != generation || _state.value.phase == PlaybackPhase.STOPPING) {
-                return@launch
-              }
-              val params =
-                withCore(null) {
-                  val hwdec = MPVLib.getPropertyString("hwdec-current").orEmpty()
-                  val primaries = MPVLib.getPropertyString("video-params/primaries")
-                  val colormatrix = MPVLib.getPropertyString("video-params/colormatrix")
-                  val gamma = MPVLib.getPropertyString("video-params/gamma")
-                  val maxLuma = MPVLib.getPropertyDouble("video-params/max-luma")
-                  val sigPeak = MPVLib.getPropertyDouble("video-params/sig-peak")
-                  if (primaries == null || gamma == null || (hwdec.isEmpty() && attempt < 4)) {
-                    null
-                  } else {
-                    Triple(
-                      hwdec,
-                      Triple(primaries, colormatrix.orEmpty(), gamma),
-                      Pair(maxLuma, sigPeak),
-                    )
-                  }
-                }
-              if (params != null) {
-                val (hwdec, color, hdrLuma) = params
-                val (primaries, colormatrix, gamma) = color
-                val (maxLuma, sigPeak) = hdrLuma
-                val isMediaCodec = hwdec.contains("mediacodec", ignoreCase = true)
-                val isBogusBt2020Sdr =
-                  isMediaCodec &&
-                    (primaries.equals("bt.2020", ignoreCase = true) ||
-                      colormatrix.startsWith("bt.2020", ignoreCase = true)) &&
-                    gamma.equals("bt.1886", ignoreCase = true) &&
-                    (maxLuma == null || maxLuma <= 250.0) &&
-                    (sigPeak == null || sigPeak <= 1.5)
-                if (isBogusBt2020Sdr) {
-                  val rangeSuffix =
-                    MatroskaVp9ColorReader.mapRange(containerMeta?.range)?.let { ":colorlevels=$it" }.orEmpty()
-                  fallbackSpec = "format=primaries=bt.709:colormatrix=bt.709:gamma=bt.1886$rangeSuffix"
-                }
-                break
-              }
-              delay(100L)
-            }
-            fallbackSpec ?: containerMeta?.toVfFormatSpec()
-          } ?: return@launch
-
         withCore(Unit) {
           if (_state.value.generation != generation || _state.value.phase == PlaybackPhase.STOPPING) {
             return@withCore
           }
-          val addCmd = arrayOf("vf", "add", "@mkvcolor:$filterSpec")
-          if (MpvConfigOverridePolicy.shouldSuppress(addCmd)) return@withCore
-          if (mkvColorApplied) {
-            val _ = runCatching { MPVLib.command("vf", "remove", "@mkvcolor") }
-          }
-          val applied = runCatching { MPVLib.command(*addCmd) }.isSuccess
-          mkvColorApplied = applied
-          if (applied) {
-            Log.i(TAG, "Applied color override: $filterSpec")
+          if (containerMeta?.hasColorSpaceValue() == true) {
+            containerMeta.toVfFormatSpec()?.let(::applyColorFilterCommandLocked)
+          } else {
+            armUntaggedBt2020SdrFallbackLocked(generation, containerMeta)
           }
         }
       }
